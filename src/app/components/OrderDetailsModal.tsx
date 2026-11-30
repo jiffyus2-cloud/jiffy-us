@@ -419,6 +419,9 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
     extraText = order.customization?.paper || order.customization?.material || 'N/A';
   }
 
+  // Tipo de portada del álbum: los pedidos viejos guardan 'Tela' en material en vez de coverType.
+  const isTelaCover = order.customization?.coverType === 'Tela' || order.customization?.material === 'Tela';
+
   let elementsText = 'N/A';
   if (isCalendar) {
     elementsText = '12 Meses';
@@ -527,6 +530,16 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
                       <span className="text-gray-500 font-medium">Extra:</span>
                       <span className="font-bold text-gray-900">{extraText}</span>
                     </div>
+                    {isAlbum && (
+                      <div className="flex items-center justify-between text-sm" data-testid="order-cover-type">
+                        <span className="text-gray-500 font-medium">Portada:</span>
+                        {isTelaCover ? (
+                          <span className="font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">Tela</span>
+                        ) : (
+                          <span className="font-bold text-gray-900">Papel (no tela)</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
                 
