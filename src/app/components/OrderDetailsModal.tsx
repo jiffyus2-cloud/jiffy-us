@@ -536,7 +536,7 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
                         {isTelaCover ? (
                           <span className="font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">Tela</span>
                         ) : (
-                          <span className="font-bold text-gray-900">Papel (no tela)</span>
+                          <span className="font-bold text-gray-900">Papel</span>
                         )}
                       </div>
                     )}
