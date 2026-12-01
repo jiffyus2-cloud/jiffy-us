@@ -1555,13 +1555,14 @@ const OwnerDashboard: React.FC = () => {
               ) : (
                 <>
                   {/* KANBAN */}
-                  <div className="flex gap-4 overflow-x-auto pb-4 items-start">
+                  {/* Las 4 columnas se reparten el ancho disponible: 4 por fila desde 1100 px, 2 o 1 en pantallas angostas, en vez de cortarse a la derecha. */}
+                  <div className="grid grid-cols-1 min-[640px]:grid-cols-2 min-[1100px]:grid-cols-4 gap-4 pb-4 items-start">
                     {KANBAN_COLUMNS.map(col => {
                       const colOrders = orders.filter(o =>
                         col.statuses.includes(o.status) && matchesSearch(o) && !isArchivedDelivery(o)
                       );
                       return (
-                        <div key={col.id} className="min-w-[300px] flex-shrink-0 flex flex-col rounded-2xl overflow-hidden border border-gray-100 shadow-sm">
+                        <div key={col.id} className="min-w-0 flex flex-col rounded-2xl overflow-hidden border border-gray-100 shadow-sm">
                           {/* Header */}
                           <div className={`${col.headerBg} px-4 py-3 flex items-center justify-between`}>
                             <span className="text-white font-bold text-sm">{col.label}</span>
