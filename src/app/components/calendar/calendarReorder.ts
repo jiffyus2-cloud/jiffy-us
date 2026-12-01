@@ -71,3 +71,28 @@ export function swapCalendarPhotos(state: CalendarPhotoState, i: number, j: numb
   if (ci) crops[j] = ci; else delete crops[j];
   return { photos, crops, signatures };
 }
+
+/**
+ * Mueve varios meses juntos, como bloque, antes o después de `target`. Van en
+ * su orden actual del calendario (no en el orden en que se tocaron); `target`
+ * no puede estar entre los elegidos. Cada mes se lleva sus fotos, recortes y
+ * firmas; los nombres de los meses no se mueven (dependen de la posición).
+ */
+export function moveCalendarMonths(
+  state: CalendarPhotoState,
+  indices: number[],
+  target: number,
+  position: 'before' | 'after',
+  months: number,
+  perMonth: number,
+): CalendarPhotoState {
+  const picked = [...new Set(indices)].filter(i => i >= 0 && i < months).sort((a, b) => a - b);
+  if (picked.length === 0 || picked.includes(target) || target < 0 || target >= months) return state;
+  const blocks = toMonths(state, months, perMonth);
+  const pickedSet = new Set(picked);
+  const moved = picked.map(i => blocks[i]);
+  const targetBlock = blocks[target];
+  const rest = blocks.filter((_, i) => !pickedSet.has(i));
+  rest.splice(rest.indexOf(targetBlock) + (position === 'after' ? 1 : 0), 0, ...moved);
+  return fromMonths(rest);
+}
