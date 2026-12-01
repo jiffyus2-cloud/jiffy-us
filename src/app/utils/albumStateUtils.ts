@@ -446,6 +446,33 @@ export function movePageToIndex(state: AlbumState, fromIdx: number, toIdx: numbe
   return next;
 }
 
+// ── move several pages next to a target page ──────────────────────────────────
+// Saca las páginas elegidas (en su orden actual en el álbum, sin importar el
+// orden en que se tocaron) y las inserta juntas, como bloque, antes o después
+// de `targetIdx`. La página destino no puede estar entre las elegidas. No cambia
+// el número de páginas ni toca su contenido.
+
+export function movePagesToIndex(
+  state: AlbumState,
+  indices: number[],
+  targetIdx: number,
+  position: 'before' | 'after'
+): AlbumState {
+  const picked = [...new Set(indices)]
+    .filter(i => i >= 0 && i < state.length)
+    .sort((a, b) => a - b);
+  if (picked.length === 0 || picked.includes(targetIdx) || !state[targetIdx]) return state;
+
+  const next = cloneState(state);
+  const target = next[targetIdx];
+  const pickedSet = new Set(picked);
+  const moved = picked.map(i => next[i]);
+  const rest = next.filter((_, i) => !pickedSet.has(i));
+  const at = rest.indexOf(target) + (position === 'after' ? 1 : 0);
+  rest.splice(at, 0, ...moved);
+  return rest;
+}
+
 // ── delete overflow (shrink variant, discard excess photos) ───────────────────
 
 export function deleteOverflow(state: AlbumState, pageIndex: number, newVariant: number): AlbumOpResult {
