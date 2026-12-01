@@ -1,7 +1,7 @@
 import { useState, useRef } from 'react';
 import { 
   Upload, X, Image as ImageIcon, Trash2,
-  Check, Edit3, Plus, Pencil, Loader2, Calendar as CalendarIcon, Crop as CropIcon, AlertCircle, Info
+  Check, Edit3, Plus, Pencil, Loader2, Calendar as CalendarIcon, Crop as CropIcon, AlertCircle, Info, ListChecks
 } from 'lucide-react';
 import { Calendar } from '../types/products';
 import { useLanguage } from '../context/LanguageContext';
@@ -13,7 +13,7 @@ import { convertPhotoFile, PHOTO_ACCEPT } from '../utils/imageUtils';
 import { CalendarMonthSheet, CalendarTemplatePage, getCalendarMonths, getPhotoAspect, MONTHS_ES, normalizeCalendarDesign, normalizeCalendarType, useCalendarHolidays } from './calendar/CalendarTemplate';
 import jiffyLogo from '../../assets/JiffyLogo.svg';
 import CalendarPhotoChooser from './calendar/CalendarPhotoChooser';
-import { moveCalendarMonth, swapCalendarMonths, swapCalendarPhotos, type CalendarPhotoState } from './calendar/calendarReorder';
+import { moveCalendarMonths, swapCalendarPhotos, type CalendarPhotoState } from './calendar/calendarReorder';
 import CalendarMonthPhotosModal from './calendar/CalendarMonthPhotosModal';
 import { usePhotoSource } from '../hooks/usePhotoSource';
 
@@ -68,9 +68,11 @@ export default function CalendarOrganizer({
   // Fotos elegidas de más: el cliente decide cuáles caben (ver CalendarPhotoChooser)
   const [photoChoice, setPhotoChoice] = useState<{ files: File[]; max: number } | null>(null);
 
-  // Reordenar meses como las páginas del álbum: mantener presionado selecciona,
-  // tocar otro mes abre Intercambiar / Insertar aquí.
-  const [reorderSelected, setReorderSelected] = useState<number | null>(null);
+  // Mover meses como las páginas del álbum: se marcan uno o varios (botón
+  // "Mover meses" o mantener presionado) y luego se elige el mes destino y si
+  // van antes o después de él. null = fuera del modo de mover.
+  const [reorderSelected, setReorderSelected] = useState<number[] | null>(null);
+  const [reorderTargeting, setReorderTargeting] = useState(false);
   const [reorderTarget, setReorderTarget] = useState<number | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Calendario de 4 fotos: ajustes del mes (reordenar dentro del mes o cambiar con otro mes)
@@ -304,7 +306,28 @@ export default function CalendarOrganizer({
 
   const exitReorderMode = () => {
     setReorderSelected(null);
+    setReorderTargeting(false);
     setReorderTarget(null);
+  };
+
+  const startReorder = (initial: number[] = []) => {
+    setReorderSelected(initial);
+    setReorderTargeting(false);
+    setReorderTarget(null);
+  };
+
+  const toggleReorderMonth = (position: number) => {
+    setReorderSelected(prev => {
+      const cur = prev ?? [];
+      return cur.includes(position) ? cur.filter(i => i !== position) : [...cur, position];
+    });
+  };
+
+  const handleMoveMonthsNextTo = (target: number, where: 'before' | 'after') => {
+    if (!reorderSelected || reorderSelected.length === 0) return;
+    const picked = reorderSelected;
+    applyReorder(s => moveCalendarMonths(s, picked, target, where, 12, imagesPerMonth));
+    exitReorderMode();
   };
 
   const handleMonthLongPress = (position: number, e: React.PointerEvent) => {
@@ -325,8 +348,7 @@ export default function CalendarOrganizer({
     longPressTimerRef.current = setTimeout(() => {
       cancel();
       if (navigator.vibrate) navigator.vibrate(60);
-      setReorderSelected(position);
-      setReorderTarget(null);
+      startReorder([position]);
     }, 200);
 
     document.addEventListener('pointermove', onMove);
@@ -570,21 +592,59 @@ export default function CalendarOrganizer({
           </p>
           <p className="text-[10px] text-gray-400 mt-0.5">{t('calendarOrg.longPressHint')}</p>
         </div>
-        <button
-          onClick={() => { if (!isSaving) onComplete(photos); }}
-          disabled={isSaving}
-          className="px-8 py-3 bg-black text-white rounded-full hover:bg-gray-800 transition-all shadow-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          {t('organizer.complete')}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => (reorderSelected !== null ? exitReorderMode() : startReorder([]))}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-full border-2 transition-all text-xs font-bold ${
+              reorderSelected !== null
+                ? 'border-black bg-black text-white'
+                : 'border-gray-200 hover:border-black text-gray-500 hover:text-black'
+            }`}
+            title="Mover meses: márcalos y elige dónde ponerlos"
+          >
+            <ListChecks className="w-4 h-4" />
+            <span className="hidden sm:inline">Mover meses</span>
+          </button>
+          <button
+            onClick={() => { if (!isSaving) onComplete(photos); }}
+            disabled={isSaving}
+            className="px-8 py-3 bg-black text-white rounded-full hover:bg-gray-800 transition-all shadow-lg font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {t('organizer.complete')}
+          </button>
+        </div>
 
         {/* Banner superpuesto (absolute) para no cambiar la altura del header sticky */}
         {reorderSelected !== null && (
           <div className="absolute left-0 right-0 top-full mt-2 flex items-center justify-between bg-black text-white rounded-lg px-3 py-2 text-xs font-bold shadow-inner z-50">
-            <span>📌 {calendarMonths[reorderSelected].name} seleccionado — toca otro mes para moverlo</span>
-            <button onClick={exitReorderMode} className="ml-3 p-0.5 hover:bg-white/20 rounded-full transition-colors flex-shrink-0">
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <span>
+              {reorderTargeting
+                ? `Toca el mes junto al que quieres poner ${reorderSelected.length === 1 ? 'el mes' : `los ${reorderSelected.length} meses`}`
+                : reorderSelected.length === 0
+                ? 'Toca los meses que quieres mover'
+                : `☑ ${reorderSelected.length} mes${reorderSelected.length === 1 ? '' : 'es'} seleccionado${reorderSelected.length === 1 ? '' : 's'} — toca para marcar o desmarcar`}
+            </span>
+            <div className="flex items-center gap-2 ml-3 flex-shrink-0">
+              {reorderTargeting ? (
+                <button
+                  onClick={() => { setReorderTargeting(false); setReorderTarget(null); }}
+                  className="px-2.5 py-1 rounded-full border border-white/60 hover:bg-white/10 transition-colors whitespace-nowrap"
+                >
+                  ← Volver
+                </button>
+              ) : (
+                <button
+                  onClick={() => setReorderTargeting(true)}
+                  disabled={reorderSelected.length === 0 || reorderSelected.length >= calendarMonths.length}
+                  className="px-2.5 py-1 rounded-full bg-white text-black hover:bg-gray-200 transition-colors whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  Mover →
+                </button>
+              )}
+              <button onClick={exitReorderMode} className="p-0.5 hover:bg-white/20 rounded-full transition-colors" title="Cancelar">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -633,15 +693,25 @@ export default function CalendarOrganizer({
 
         {calendarMonths.map(({ name, year: monthYear }, position) => {
           const isReorderMode = reorderSelected !== null;
-          const isSelected = reorderSelected === position;
+          const isSelected = isReorderMode && reorderSelected!.includes(position);
           const isTarget = reorderTarget === position;
+          const isPicking = isReorderMode && !reorderTargeting;
           return (
             <div
               key={position}
-              className={`relative space-y-3 transition-all duration-200 ${isReorderMode && !isSelected && !isTarget ? 'opacity-50' : ''}`}
+              className={`relative space-y-3 transition-all duration-200 ${isReorderMode && !isSelected && !isTarget ? (isPicking ? 'opacity-70' : 'opacity-50') : ''}`}
             >
+              {/* Capa de toque para marcar/desmarcar meses */}
+              {isPicking && (
+                <button
+                  onClick={() => toggleReorderMonth(position)}
+                  className="absolute inset-0 z-20 w-full h-full cursor-pointer"
+                  aria-label={`${isSelected ? 'Desmarcar' : 'Marcar'} ${name} ${monthYear}`}
+                  aria-pressed={isSelected}
+                />
+              )}
               {/* Capa de toque para elegir el mes destino */}
-              {isReorderMode && !isSelected && reorderTarget === null && (
+              {isReorderMode && !isPicking && !isSelected && reorderTarget === null && (
                 <button
                   onClick={() => setReorderTarget(position)}
                   className="absolute inset-0 z-20 w-full h-full cursor-pointer"
@@ -663,14 +733,15 @@ export default function CalendarOrganizer({
                     <span className="text-[10px] font-bold uppercase tracking-tight">Ajustes</span>
                   </button>
                 )}
-                {isSelected && (
-                  <button
-                    onClick={exitReorderMode}
-                    className="p-1 rounded-full bg-black text-white"
-                    title="Cancelar"
+                {isReorderMode && (
+                  <span
+                    className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-colors ${
+                      isSelected ? 'bg-black border-black text-white' : 'bg-white border-gray-300'
+                    }`}
+                    aria-hidden
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                    {isSelected && <Check className="w-3.5 h-3.5" />}
+                  </span>
                 )}
               </div>
 
@@ -695,19 +766,19 @@ export default function CalendarOrganizer({
                 </div>
 
                 {/* Acciones al elegir el mes destino (mismas que en el álbum) */}
-                {isTarget && reorderSelected !== null && (
+                {isTarget && reorderTargeting && (
                   <div className="absolute inset-0 bg-black/65 flex flex-col items-center justify-center gap-2.5 z-30 p-3">
                     <button
-                      onClick={() => { applyReorder(s => swapCalendarMonths(s, reorderSelected, position, 12, imagesPerMonth)); exitReorderMode(); }}
+                      onClick={() => handleMoveMonthsNextTo(position, 'before')}
                       className="w-full max-w-xs py-3 bg-white text-black font-bold rounded-xl text-sm hover:bg-gray-100 transition-colors"
                     >
-                      ↕ Intercambiar posiciones
+                      ← Poner antes de este
                     </button>
                     <button
-                      onClick={() => { applyReorder(s => moveCalendarMonth(s, reorderSelected, position, 12, imagesPerMonth)); exitReorderMode(); }}
-                      className="w-full max-w-xs py-3 bg-transparent text-white font-bold rounded-xl text-sm border-2 border-white/70 hover:bg-white/10 transition-colors"
+                      onClick={() => handleMoveMonthsNextTo(position, 'after')}
+                      className="w-full max-w-xs py-3 bg-white text-black font-bold rounded-xl text-sm hover:bg-gray-100 transition-colors"
                     >
-                      → Insertar en esta posición
+                      Poner después de este →
                     </button>
                     <button
                       onClick={() => setReorderTarget(null)}

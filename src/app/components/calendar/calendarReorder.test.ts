@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { moveCalendarMonth, swapCalendarMonths, swapCalendarPhotos, type CalendarPhotoState } from './calendarReorder';
+import { moveCalendarMonth, moveCalendarMonths, swapCalendarMonths, swapCalendarPhotos, type CalendarPhotoState } from './calendarReorder';
 
 const state = (photos: string[], crops: CalendarPhotoState['crops'] = {}): CalendarPhotoState => ({
   photos, crops, signatures: photos.map(p => (p ? `sig-${p}` : '')),
@@ -56,5 +56,27 @@ describe('swapCalendarPhotos', () => {
   it('con un hueco vacío la foto pasa a ese hueco', () => {
     const r = swapCalendarPhotos(state(['a', '']), 0, 5);
     expect(r.photos).toEqual(['', '', '', '', '', 'a']);
+  });
+});
+
+describe('moveCalendarMonths', () => {
+  it('mueve varios meses juntos después del destino, en orden del calendario', () => {
+    const s = state(['a', 'b', 'c', 'd', 'e', 'f'], { 1: { x: 1, y: 2, zoom: 1 } });
+    const r = moveCalendarMonths(s, [3, 1], 4, 'after', 6, 1);
+    expect(r.photos).toEqual(['a', 'c', 'e', 'b', 'd', 'f']);
+    expect(r.signatures).toEqual(['sig-a', 'sig-c', 'sig-e', 'sig-b', 'sig-d', 'sig-f']);
+    expect(r.crops).toEqual({ 3: { x: 1, y: 2, zoom: 1 } });
+  });
+
+  it('antes del destino y con 4 fotos por mes', () => {
+    const s = state(['a1', 'a2', 'b1', 'b2', 'c1', 'c2']);
+    expect(moveCalendarMonths(s, [2], 0, 'before', 3, 2).photos).toEqual(['c1', 'c2', 'a1', 'a2', 'b1', 'b2']);
+    expect(moveCalendarMonths(s, [0, 1], 2, 'after', 3, 2).photos).toEqual(['c1', 'c2', 'a1', 'a2', 'b1', 'b2']);
+  });
+
+  it('no hace nada si el destino está entre los elegidos o no hay selección', () => {
+    const s = state(['a', 'b', 'c']);
+    expect(moveCalendarMonths(s, [0, 1], 1, 'after', 3, 1)).toBe(s);
+    expect(moveCalendarMonths(s, [], 1, 'after', 3, 1)).toBe(s);
   });
 });
