@@ -113,7 +113,7 @@ export interface PickerSession {
   pollingConfig?: { pollInterval?: string; timeoutIn?: string };
 }
 
-interface PickedMediaItem {
+export interface PickedMediaItem {
   id: string;
   type?: 'PHOTO' | 'VIDEO' | 'TYPE_UNSPECIFIED';
   createTime?: string;
@@ -197,6 +197,26 @@ async function listPickedPhotos(token: string, sessionId: string, signal?: Abort
   return out.filter(i => i.mediaFile?.baseUrl && i.type !== 'VIDEO' && !i.mediaFile.mimeType?.startsWith('video/'));
 }
 
+/**
+ * Google no devuelve las fotos en ningún orden fiable (ni el de selección ni
+ * el de fecha), así que las ordenamos por fecha de captura, de la más antigua
+ * a la más reciente. Empate → nombre de archivo. Sin fecha → al final, en el
+ * orden en que llegaron.
+ */
+export function sortByCaptureDate<T extends Pick<PickedMediaItem, 'createTime' | 'mediaFile'>>(items: T[]): T[] {
+  const time = (i: T) => {
+    const t = i.createTime ? Date.parse(i.createTime) : NaN;
+    return Number.isNaN(t) ? Infinity : t;
+  };
+  return items
+    .map((item, idx) => ({ item, idx, t: time(item) }))
+    .sort((a, b) =>
+      (a.t === b.t ? 0 : a.t < b.t ? -1 : 1)
+      || (a.item.mediaFile?.filename ?? '').localeCompare(b.item.mediaFile?.filename ?? '', undefined, { numeric: true })
+      || a.idx - b.idx)
+    .map(x => x.item);
+}
+
 function extensionFor(mime: string | undefined): string {
   switch (mime) {
     case 'image/heic': return '.heic';
@@ -228,8 +248,9 @@ async function downloadItem(token: string, item: PickedMediaItem, signal?: Abort
 }
 
 /**
- * Descarga las fotos elegidas (4 a la vez) y las devuelve en el orden en que
- * el cliente las marcó. Una foto que falla no tumba el resto: se cuenta aparte.
+ * Descarga las fotos elegidas (4 a la vez) y las devuelve ordenadas por fecha
+ * de captura (ver sortByCaptureDate). Una foto que falla no tumba el resto: se
+ * cuenta aparte.
  */
 export async function downloadPickedPhotos(
   token: string,
@@ -237,7 +258,7 @@ export async function downloadPickedPhotos(
   onProgress: (done: number, total: number) => void,
   signal?: AbortSignal,
 ): Promise<{ files: File[]; failed: number }> {
-  const items = await listPickedPhotos(token, sessionId, signal);
+  const items = sortByCaptureDate(await listPickedPhotos(token, sessionId, signal));
   const results: Array<File | null> = new Array(items.length).fill(null);
   let next = 0;
   let done = 0;
