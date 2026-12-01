@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { parseDuration, pickerUrl, createPickerSession } from './googlePhotosPicker';
+import { parseDuration, pickerUrl, createPickerSession, sortByCaptureDate } from './googlePhotosPicker';
 
 describe('Google Fotos picker', () => {
   it('parseDuration lee la duración de Google ("5s", "1799.5s")', () => {
@@ -14,6 +14,20 @@ describe('Google Fotos picker', () => {
       .toBe('https://photos.google.com/picker/abc/autoclose');
     expect(pickerUrl({ id: 'a', pickerUri: 'https://photos.google.com/picker/abc/' }))
       .toBe('https://photos.google.com/picker/abc/autoclose');
+  });
+
+  it('sortByCaptureDate ordena por fecha; empate por nombre; sin fecha al final', () => {
+    const item = (id: string, createTime?: string, filename?: string) =>
+      ({ id, createTime, mediaFile: { baseUrl: 'u', filename } });
+    const out = sortByCaptureDate([
+      item('sinFecha1'),
+      item('c', '2024-03-01T10:00:00Z', 'c.jpg'),
+      item('a', '2023-12-25T08:00:00Z', 'a.jpg'),
+      item('img10', '2024-01-01T00:00:00Z', 'IMG_10.jpg'),
+      item('img2', '2024-01-01T00:00:00Z', 'IMG_2.jpg'),
+      item('sinFecha2', 'no-es-fecha'),
+    ]);
+    expect(out.map(i => i.id)).toEqual(['a', 'img2', 'img10', 'c', 'sinFecha1', 'sinFecha2']);
   });
 
   afterEach(() => vi.unstubAllGlobals());
