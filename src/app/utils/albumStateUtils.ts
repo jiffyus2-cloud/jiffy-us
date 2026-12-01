@@ -382,6 +382,48 @@ export function movePhotoToPage(
   return { state: next, success: true };
 }
 
+// ── move several photos to another page ──────────────────────────────────────
+// Cuántas fotos más caben en una página: huecos vacíos + lo que puede crecer
+// hasta el diseño más grande permitido. Es la misma regla que movePhotoToPage.
+export function photoRoomOnPage(state: AlbumState, page: number, config: AlbumConfig): number {
+  const target = state[page];
+  if (!target) return 0;
+  const maxAllowed = config.allowedPhotosPerPage[config.allowedPhotosPerPage.length - 1];
+  const empty = target.photos.filter(p => !p || p.trim() === '').length;
+  return empty + Math.max(0, maxAllowed - target.photos.length);
+}
+
+// Mueve varias fotos (con su recorte, texto y firma) de una página a otra.
+// Todo o nada: si en el destino no caben todas, no toca nada y devuelve
+// `room` (cuántas sí caben) para que la interfaz lo explique. Los huecos que
+// dejan en el origen quedan vacíos, igual que al enviar una sola foto.
+export function movePhotosToPage(
+  state: AlbumState,
+  fromPage: number,
+  photoIdxs: number[],
+  toPage: number,
+  config: AlbumConfig
+): { state: AlbumState; success: boolean; moved: number; room: number } {
+  const room = photoRoomOnPage(state, toPage, config);
+  if (fromPage === toPage || !state[fromPage] || !state[toPage]) return { state, success: false, moved: 0, room };
+
+  const source = state[fromPage].photos;
+  const idxs = [...new Set(photoIdxs)]
+    .filter(i => source[i] && source[i].trim() !== '')
+    .sort((a, b) => a - b);
+  if (idxs.length === 0 || idxs.length > room) return { state, success: false, moved: 0, room };
+
+  // Vaciar un hueco del origen no desplaza los demás (solo se recortan los
+  // vacíos del final), así que los índices siguen siendo válidos en cada paso.
+  let next = state;
+  for (const i of idxs) {
+    const r = movePhotoToPage(next, fromPage, i, toPage, config);
+    if (!r.success) return { state, success: false, moved: 0, room };
+    next = r.state;
+  }
+  return { state: next, success: true, moved: idxs.length, room };
+}
+
 // ── swap two slots on different pages ────────────────────────────────────────
 // Intercambia el contenido completo de dos huecos (foto, recorte, texto y firma)
 // entre páginas distintas. A diferencia de movePhotoToPage, funciona aunque la

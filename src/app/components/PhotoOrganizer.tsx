@@ -18,6 +18,8 @@ import {
   movePagesToIndex as albumMovePagesToIndex,
   insertBlankPages as albumInsertBlankPages,
   movePhotoToPage as albumMovePhotoToPage,
+  movePhotosToPage as albumMovePhotosToPage,
+  photoRoomOnPage,
   swapPhotosBetweenPages as albumSwapPhotosBetweenPages,
   rippleShift as albumRippleShift,
   pullShift as albumPullShift,
@@ -413,6 +415,10 @@ export default function PhotoOrganizer({
   const [showLowResDetails, setShowLowResDetails] = useState(false);
   // Cada página abre con el aviso plegado.
   useEffect(() => { setShowLowResDetails(false); }, [advancedSettingsModal]);
+  // «Ajustes de la página»: fotos marcadas para enviarlas juntas a otra página.
+  // null = modo normal (arrastrar una foto). Se reinicia al cambiar de página.
+  const [photoMultiSelect, setPhotoMultiSelect] = useState<number[] | null>(null);
+  useEffect(() => { setPhotoMultiSelect(null); }, [advancedSettingsModal]);
 
   const [showPickerWarning, setShowPickerWarning] = useState(false);
   const [pickerWarningAccepted, setPickerWarningAccepted] = useState(false);
@@ -462,7 +468,8 @@ export default function PhotoOrganizer({
   const dragStateRef = useRef<{ pageIndex: number; fromIndex: number; toIndex: number | null; overSendZone: boolean } | null>(null);
   const [dragVisual, setDragVisual] = useState<{ pageIndex: number; fromIndex: number; toIndex: number | null; overSendZone: boolean } | null>(null);
   // targetPage: segundo paso, elegir con qué foto de esa página intercambiar.
-  const [sendPhotoPicker, setSendPhotoPicker] = useState<{ pageIndex: number; photoIndex: number; targetPage?: number } | null>(null);
+  // photoIndexes: envío de varias fotos a la vez (sin paso de intercambio).
+  const [sendPhotoPicker, setSendPhotoPicker] = useState<{ pageIndex: number; photoIndex: number; targetPage?: number; photoIndexes?: number[] } | null>(null);
   const sendPhotoPickerScrollRef = useRef<HTMLDivElement>(null);
   const sendPhotoPickerItemRefs = useRef<(HTMLDivElement | null)[]>([]);
   const [reorderTargetPage, setReorderTargetPage] = useState<number | null>(null);
@@ -1744,6 +1751,29 @@ export default function PhotoOrganizer({
     }
   };
 
+  // Envía varias fotos marcadas a otra página. Todo o nada: si no caben todas,
+  // no se mueve ninguna y se avisa cuántas caben.
+  const handleSendPhotosToPage = (pageIndex: number, photoIndexes: number[], targetPage: number) => {
+    try {
+      const result = albumMovePhotosToPage(currentAlbumState(), pageIndex, photoIndexes, targetPage, albumConfig);
+      if (!result.success) {
+        alert(
+          result.room > 0
+            ? `En la página ${targetPage + 1} solo caben ${result.room} foto(s) más. Elige otra página o marca menos fotos.`
+            : t('organizer.sendNoRoom', { page: targetPage + 1 })
+        );
+        return;
+      }
+      applyAlbumState(result.state);
+      setPhotoMultiSelect(null);
+    } catch (err) {
+      console.error('handleSendPhotosToPage failed:', err);
+      alert(t('organizer.sendFailed'));
+    } finally {
+      setSendPhotoPicker(null);
+    }
+  };
+
   // Intercambia la foto con un hueco concreto de otra página. Funciona aunque la
   // página destino esté llena (ninguna página cambia su número de huecos).
   const handleSwapPhotoWithPage = (pageIndex: number, photoIndex: number, targetPage: number, targetIndex: number) => {
@@ -2354,6 +2384,30 @@ export default function PhotoOrganizer({
                       onPhotoRetry={handlePhotoRetry}
                       t={t}
                     />
+                    {/* Modo «varias fotos»: cada foto se marca/desmarca al tocarla. */}
+                    {photoMultiSelect !== null && slot.photo && (() => {
+                      const marked = photoMultiSelect.includes(photoIndex);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setPhotoMultiSelect(prev => {
+                            const cur = prev ?? [];
+                            return cur.includes(photoIndex) ? cur.filter(i => i !== photoIndex) : [...cur, photoIndex];
+                          })}
+                          aria-label={`${marked ? 'Desmarcar' : 'Marcar'} foto ${photoIndex + 1}`}
+                          aria-pressed={marked}
+                          className={`absolute inset-0 z-30 flex items-start justify-end p-1.5 transition-colors ${
+                            marked ? 'bg-black/25 ring-4 ring-inset ring-black' : 'bg-white/30 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shadow ${
+                            marked ? 'bg-black border-white text-white' : 'bg-white/90 border-gray-400'
+                          }`}>
+                            {marked && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                        </button>
+                      );
+                    })()}
                     {/* Número gris sobre la foto, solo con el detalle desplegado,
                         para saber a cuál se refiere cada línea de la lista. */}
                     {showLowResDetails && lowResNumberBySlot.has(photoIndex) && (
@@ -2366,18 +2420,57 @@ export default function PhotoOrganizer({
                 />
               </AlbumPageFrame>
 
-              {/* Zona de suelta: arrastra una foto aquí para enviarla a otra página */}
-              <div
-                data-send-zone="true"
-                className={`mt-4 w-full max-w-sm flex items-center justify-center gap-2 py-3 px-4 rounded-xl border-2 border-dashed text-xs sm:text-sm font-bold uppercase tracking-wide transition-all ${
-                  dragVisual?.pageIndex === pageIndex && dragVisual?.overSendZone
-                    ? 'border-black bg-black text-white'
-                    : 'border-gray-300 text-gray-400'
-                }`}
-              >
-                <ImageIcon className="w-4 h-4 shrink-0 pointer-events-none" />
-                <span className="pointer-events-none">{t('organizer.sendDropZone')}</span>
-              </div>
+              {photoMultiSelect === null ? (
+                <>
+                  {/* Zona de suelta: arrastra una foto aquí para enviarla a otra página */}
+                  <div
+                    data-send-zone="true"
+                    className={`mt-4 w-full max-w-sm flex items-center justify-center gap-2 py-3 px-4 rounded-xl border-2 border-dashed text-xs sm:text-sm font-bold uppercase tracking-wide transition-all ${
+                      dragVisual?.pageIndex === pageIndex && dragVisual?.overSendZone
+                        ? 'border-black bg-black text-white'
+                        : 'border-gray-300 text-gray-400'
+                    }`}
+                  >
+                    <ImageIcon className="w-4 h-4 shrink-0 pointer-events-none" />
+                    <span className="pointer-events-none">{t('organizer.sendDropZone')}</span>
+                  </div>
+                  {modalSlots.filter(s => s.photo).length > 1 && safePhotos.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoMultiSelect([])}
+                      className="mt-2 flex items-center gap-1.5 px-3 py-1.5 rounded-full border-2 border-gray-200 text-xs font-bold text-gray-600 hover:border-black hover:text-black transition-colors"
+                    >
+                      <ListChecks className="w-4 h-4" />
+                      Enviar varias fotos a otra página
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="mt-4 w-full max-w-sm flex flex-col gap-2 rounded-xl bg-black text-white p-3">
+                  <p className="text-xs font-bold">
+                    {photoMultiSelect.length === 0
+                      ? 'Toca las fotos que quieres enviar a otra página'
+                      : `☑ ${photoMultiSelect.length} foto${photoMultiSelect.length === 1 ? '' : 's'} marcada${photoMultiSelect.length === 1 ? '' : 's'}`}
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSendPhotoPicker({ pageIndex, photoIndex: photoMultiSelect[0], photoIndexes: [...photoMultiSelect] })}
+                      disabled={photoMultiSelect.length === 0}
+                      className="flex-1 py-2 rounded-lg bg-white text-black text-xs font-bold hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      Enviar a otra página →
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPhotoMultiSelect(null)}
+                      className="px-3 py-2 rounded-lg border border-white/60 text-xs font-bold hover:bg-white/10 transition-colors"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Aviso de baja resolución: una línea gris discreta. Antes era
                   un «!» morado sobre cada foto con un modal grande, y la gente
@@ -2515,10 +2608,15 @@ export default function PhotoOrganizer({
           groups.push(i + 1 < safePhotos.length ? [i, i + 1] : [i]);
         }
         sendPhotoPickerItemRefs.current = [];
+        // Envío de varias: las páginas donde no caben todas salen deshabilitadas.
+        const multiIdxs = sendPhotoPicker.photoIndexes;
+        const pickerState = multiIdxs ? currentAlbumState() : null;
 
         const renderPageOption = (idx: number) => {
           const pgPhotos = safePhotos[idx] || [];
-          const isSource = idx === sendPhotoPicker.pageIndex;
+          const noRoom = !!multiIdxs && idx !== sendPhotoPicker.pageIndex
+            && photoRoomOnPage(pickerState!, idx, albumConfig) < multiIdxs.length;
+          const isSource = idx === sendPhotoPicker.pageIndex || noRoom;
           const variant = getPageSlotCount(pgPhotos.length, pageLayoutVariants[idx], sizeStr);
           const layout = pageLayouts[idx] || 'grid';
           const slots = Array.from({ length: variant }, (_, i) => !!(pgPhotos[i] && pgPhotos[i].trim() !== ''));
@@ -2528,7 +2626,10 @@ export default function PhotoOrganizer({
             <button
               key={idx}
               disabled={isSource}
-              onClick={() => setSendPhotoPicker({ ...sendPhotoPicker, targetPage: idx })}
+              onClick={() => (multiIdxs
+                ? handleSendPhotosToPage(sendPhotoPicker.pageIndex, multiIdxs, idx)
+                : setSendPhotoPicker({ ...sendPhotoPicker, targetPage: idx }))}
+              title={noRoom ? 'No caben todas las fotos marcadas' : undefined}
               className={`relative flex flex-col items-center gap-1 group ${isSource ? 'opacity-30 cursor-not-allowed' : ''}`}
             >
               <div
@@ -2549,7 +2650,9 @@ export default function PhotoOrganizer({
                   })}
                 </div>
               </div>
-              <span className={`text-[10px] font-bold ${isSource ? 'text-gray-300' : 'text-gray-500 group-hover:text-black'}`}>Pág. {idx + 1}</span>
+              <span className={`text-[10px] font-bold ${isSource ? 'text-gray-300' : 'text-gray-500 group-hover:text-black'}`}>
+                Pág. {idx + 1}{noRoom && ' · sin espacio'}
+              </span>
             </button>
           );
         };
@@ -2628,7 +2731,9 @@ export default function PhotoOrganizer({
           <div className="fixed inset-0 overflow-y-auto overscroll-contain max-sm:pb-24 z-[130] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
             <div className="my-auto bg-white rounded-3xl shadow-2xl max-w-2xl w-full p-4 sm:p-6 max-h-[min(85vh,100%)] flex flex-col animate-in zoom-in-95 duration-200">
               <div className="flex justify-between items-center mb-4 border-b border-gray-100 pb-3">
-                <h3 className="text-lg sm:text-xl font-bold">Enviar foto a la página...</h3>
+                <h3 className="text-lg sm:text-xl font-bold">
+                  {multiIdxs ? `Enviar ${multiIdxs.length} fotos a la página...` : 'Enviar foto a la página...'}
+                </h3>
                 <button onClick={() => setSendPhotoPicker(null)} className="p-2 hover:bg-gray-100 rounded-full transition-colors">
                   <X className="w-5 h-5"/>
                 </button>
