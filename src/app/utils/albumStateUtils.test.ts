@@ -13,6 +13,7 @@ import {
   swapPhotosBetweenPages,
   swapPages,
   movePageToIndex,
+  movePagesToIndex,
   deleteOverflow,
   moveOverflowToPage,
   rippleShift,
@@ -353,6 +354,39 @@ describe('B6 — límite de páginas: todo o nada', () => {
 });
 
 // ── B10 / B13: borrado de páginas ────────────────────────────────────────────
+
+describe('movePagesToIndex', () => {
+  const names = (s: AlbumState) => s.map(p => p.photos[0]);
+  const six = () => albumOf(['p0'], ['p1'], ['p2'], ['p3'], ['p4'], ['p5']);
+
+  it('mueve un bloque después de la página destino, en orden del álbum', () => {
+    const after = movePagesToIndex(six(), [3, 1], 4, 'after');
+    expect(names(after)).toEqual(['p0', 'p2', 'p4', 'p1', 'p3', 'p5']);
+  });
+
+  it('mueve un bloque antes de la página destino (hacia atrás)', () => {
+    const after = movePagesToIndex(six(), [4, 5], 1, 'before');
+    expect(names(after)).toEqual(['p0', 'p4', 'p5', 'p1', 'p2', 'p3']);
+  });
+
+  it('antes de la primera y después de la última', () => {
+    expect(names(movePagesToIndex(six(), [2, 3], 0, 'before'))).toEqual(['p2', 'p3', 'p0', 'p1', 'p4', 'p5']);
+    expect(names(movePagesToIndex(six(), [0, 2], 5, 'after'))).toEqual(['p1', 'p3', 'p4', 'p5', 'p0', 'p2']);
+  });
+
+  it('no pierde fotos ni cambia el número de páginas', () => {
+    const before = six();
+    const after = movePagesToIndex(before, [0, 2, 5], 3, 'after');
+    expect(after).toHaveLength(before.length);
+    expect(bag(after)).toEqual(bag(before));
+  });
+
+  it('no hace nada si el destino está entre las elegidas o no hay selección', () => {
+    const before = six();
+    expect(movePagesToIndex(before, [1, 2], 2, 'after')).toBe(before);
+    expect(movePagesToIndex(before, [], 2, 'after')).toBe(before);
+  });
+});
 
 describe('deletePages', () => {
   it('se niega a borrar páginas con contenido salvo permiso explícito', () => {

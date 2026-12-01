@@ -279,7 +279,7 @@ export const APP_TEXTS_ES: Record<string, string> = {
   'organizer.redistributeWarnUndo': '**No se puede deshacer.** Ninguna foto se borra: las {photos} siguen en el álbum.',
   'organizer.redistributeRules': 'Tus **{photos} fotos** se repartirán entre las **{pages} páginas** con las mismas reglas de la carga inicial: la primera sola, sin repetir tamaños seguidos y con las menos páginas de 3 posibles.',
   'organizer.redistributeConfirm': 'Entiendo que se reiniciará el orden de mis fotos y que se perderán los recortes, los textos y los diseños de página.',
-  'organizer.helpReorderDesc': 'Mantén presionada una página **1 segundo** hasta que vibre. La página queda seleccionada. Luego toca otra página y elige **Intercambiar** (las dos páginas se cambian de lugar) o **Insertar aquí** (la página se mueve a esa posición desplazando las demás).',
+  'organizer.helpReorderDesc': 'Toca **Mover páginas** (o mantén presionada una página hasta que vibre) y marca las páginas que quieres mover: una o varias. Luego toca **Mover** y elige la página junto a la que van: **antes** o **después** de ella. Las páginas marcadas se mueven juntas, en el orden que tenían. Con una sola página marcada también puedes **eliminarla** con la papelera.',
   'organizer.helpEditDesc': 'Toca el botón **Ajustes** de cualquier página para abrir el panel de edición: añade, elimina o recorta fotos, cambia el diseño y el número de imágenes por página.',
   'organizer.helpMoveDesc': 'Dentro del panel de ajustes, **toca y arrastra** cualquier foto para cambiar su posición con otra dentro de la misma página.',
   'organizer.layoutDecreaseDesc': 'Al reducir el diseño, te quedan **{count} foto(s)** por fuera. ¿Qué deseas hacer con ellas?',

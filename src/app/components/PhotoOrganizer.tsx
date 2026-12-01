@@ -15,7 +15,7 @@ import {
   fromAlbumStateToProps,
   swapPhotosOnPage as albumSwapPhotosOnPage,
   swapPages as albumSwapPages,
-  movePageToIndex as albumMovePageToIndex,
+  movePagesToIndex as albumMovePagesToIndex,
   insertBlankPages as albumInsertBlankPages,
   movePhotoToPage as albumMovePhotoToPage,
   swapPhotosBetweenPages as albumSwapPhotosBetweenPages,
@@ -62,7 +62,7 @@ import {
   Image as ImageIcon, Grid3x3, Edit3, HelpCircle,
   Layers, Type, ALargeSmall, Settings, Pencil, Crop as CropIcon,
   AlertCircle, Loader2, Cloud, AlignLeft, AlignCenter, AlignRight, AlignJustify, Shuffle, Bold, Italic,
-  ArrowLeftRight, Info,
+  ArrowLeftRight, Info, ListChecks, Check,
 } from 'lucide-react';
 import {
   getAllowedPhotosPerPage,
@@ -465,8 +465,12 @@ export default function PhotoOrganizer({
   const [sendPhotoPicker, setSendPhotoPicker] = useState<{ pageIndex: number; photoIndex: number; targetPage?: number } | null>(null);
   const sendPhotoPickerScrollRef = useRef<HTMLDivElement>(null);
   const sendPhotoPickerItemRefs = useRef<(HTMLDivElement | null)[]>([]);
-  const [reorderSelectedPage, setReorderSelectedPage] = useState<number | null>(null);
   const [reorderTargetPage, setReorderTargetPage] = useState<number | null>(null);
+  // Mover páginas (una o varias a la vez). null = fuera del modo de mover.
+  // Dos fases: primero se marcan/desmarcan páginas; con `reorderMultiTargeting` se
+  // toca la página destino (reorderTargetPage) y se elige antes o después de ella.
+  const [reorderMultiPages, setReorderMultiPages] = useState<number[] | null>(null);
+  const [reorderMultiTargeting, setReorderMultiTargeting] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
   // Modal de "reorganizar el album entero". `confirmed` es la casilla de
   // seguridad: sin marcarla no se puede lanzar una operacion destructiva.
@@ -1570,20 +1574,30 @@ export default function PhotoOrganizer({
     setEditingPageIndex(targetIndex);
   };
 
-  const handleMovePageToIndex = (fromIndex: number, toIndex: number) => {
-    if (fromIndex === toIndex) return;
-    applyAlbumState(albumMovePageToIndex(currentAlbumState(), fromIndex, toIndex));
-    setEditingPageIndex(toIndex);
-  };
-
-  const handleSwapTwoPages = (a: number, b: number) => {
-    if (a === b) return;
-    applyAlbumState(albumSwapPages(currentAlbumState(), a, b));
-  };
-
   const exitReorderMode = () => {
-    setReorderSelectedPage(null);
     setReorderTargetPage(null);
+    setReorderMultiPages(null);
+    setReorderMultiTargeting(false);
+  };
+
+  // Entra al modo de mover páginas, con `initial` ya marcadas.
+  const startMultiReorder = (initial: number[] = []) => {
+    setReorderMultiPages(initial);
+    setReorderTargetPage(null);
+    setReorderMultiTargeting(false);
+  };
+
+  const toggleMultiReorderPage = (pageIndex: number) => {
+    setReorderMultiPages(prev => {
+      const cur = prev ?? [];
+      return cur.includes(pageIndex) ? cur.filter(i => i !== pageIndex) : [...cur, pageIndex];
+    });
+  };
+
+  const handleMovePagesNextTo = (target: number, position: 'before' | 'after') => {
+    if (!reorderMultiPages || reorderMultiPages.length === 0) return;
+    applyAlbumState(albumMovePagesToIndex(currentAlbumState(), reorderMultiPages, target, position));
+    exitReorderMode();
   };
 
   const handlePageLongPress = (pageIndex: number, e: React.PointerEvent) => {
@@ -1604,8 +1618,7 @@ export default function PhotoOrganizer({
     longPressTimerRef.current = setTimeout(() => {
       cancel();
       if (navigator.vibrate) navigator.vibrate(60);
-      setReorderSelectedPage(pageIndex);
-      setReorderTargetPage(null);
+      startMultiReorder([pageIndex]);
     }, 200);
 
     document.addEventListener('pointermove', onMove);
@@ -3956,6 +3969,20 @@ export default function PhotoOrganizer({
                 <span className="hidden sm:inline">Reorganizar</span>
               </button>
             )}
+            {safePhotos.length > 2 && (
+              <button
+                onClick={() => (reorderMultiPages !== null ? exitReorderMode() : startMultiReorder([]))}
+                className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-full border-2 transition-all text-xs font-bold ${
+                  reorderMultiPages !== null
+                    ? 'border-black bg-black text-white'
+                    : 'border-gray-200 hover:border-black text-gray-500 hover:text-black'
+                }`}
+                title="Mover varias páginas: márcalas y elige dónde ponerlas"
+              >
+                <ListChecks className="w-4 h-4" />
+                <span className="hidden sm:inline">Mover páginas</span>
+              </button>
+            )}
             <button
               onClick={() => setShowHelpModal(true)}
               className="p-2 rounded-full border-2 border-gray-200 hover:border-black text-gray-400 hover:text-black transition-all"
@@ -3968,12 +3995,46 @@ export default function PhotoOrganizer({
 
         {/* Banner de modo reordenamiento — superpuesto (absolute) para no alterar la altura
             del header sticky; si empujara el layout, el scroll saltaría al activar el modo. */}
-        {reorderSelectedPage !== null && (
+        {reorderMultiPages !== null && (
           <div className="absolute left-4 right-4 sm:left-0 sm:right-0 top-full mt-2 flex items-center justify-between bg-black text-white rounded-lg px-3 py-2 text-xs font-bold shadow-inner z-50">
-            <span>📌 Pág. {reorderSelectedPage + 1} seleccionada — toca otra página para moverla</span>
-            <button onClick={exitReorderMode} className="ml-3 p-0.5 hover:bg-white/20 rounded-full transition-colors flex-shrink-0">
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <span>
+              {reorderMultiTargeting
+                ? `Toca la página junto a la que quieres poner ${reorderMultiPages.length === 1 ? 'la página' : `las ${reorderMultiPages.length} páginas`}`
+                : reorderMultiPages.length === 0
+                ? 'Toca las páginas que quieres mover'
+                : `☑ ${reorderMultiPages.length} página${reorderMultiPages.length === 1 ? '' : 's'} seleccionada${reorderMultiPages.length === 1 ? '' : 's'} — toca para marcar o desmarcar`}
+            </span>
+            <div className="flex items-center gap-2 ml-3 flex-shrink-0">
+              {/* Eliminar página: solo con una marcada (el borrado elige su compañera aparte). */}
+              {!reorderMultiTargeting && !pagesLocked && reorderMultiPages.length === 1 && (
+                <button
+                  onClick={() => { const idx = reorderMultiPages[0]; exitReorderMode(); handleDeletePage(idx); }}
+                  className="p-1 rounded-full bg-red-600 text-white hover:bg-red-700 transition-colors"
+                  title={`Eliminar página ${reorderMultiPages[0] + 1}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {reorderMultiTargeting ? (
+                <button
+                  onClick={() => { setReorderMultiTargeting(false); setReorderTargetPage(null); }}
+                  className="px-2.5 py-1 rounded-full border border-white/60 hover:bg-white/10 transition-colors whitespace-nowrap"
+                >
+                  ← Volver
+                </button>
+              ) : (
+                <button
+                  onClick={() => setReorderMultiTargeting(true)}
+                  disabled={reorderMultiPages.length === 0 || reorderMultiPages.length >= safePhotos.length}
+                  className="px-2.5 py-1 rounded-full bg-white text-black hover:bg-gray-200 transition-colors whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none"
+                >
+                  Mover →
+                </button>
+              )}
+              <button onClick={exitReorderMode} className="p-0.5 hover:bg-white/20 rounded-full transition-colors" title="Cancelar">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -3990,9 +4051,13 @@ export default function PhotoOrganizer({
 
         {/* CUADROS INTERMEDIOS: Páginas reales del usuario */}
         {safePhotos.map((pagePhotos, pageIndex) => {
-          const isReorderMode = reorderSelectedPage !== null;
-          const isSelected = reorderSelectedPage === pageIndex;
+          const isMulti = reorderMultiPages !== null;
+          const isReorderMode = isMulti;
+          const isSelected = isMulti && reorderMultiPages!.includes(pageIndex);
           const isTarget = reorderTargetPage === pageIndex;
+          // Al marcar varias, todas las páginas responden al toque (marcar/desmarcar);
+          // al elegir destino, solo las no marcadas.
+          const isMultiPicking = isMulti && !reorderMultiTargeting;
           // Página 1 (pageIndex 0) siempre se empareja con el cuadro "Reverso" en la
           // fila 1; de ahí en adelante las páginas van de a pares (2-3, 4-5, 6-7...).
           // El botón de insertar (col-span-2) solo puede caer justo después de
@@ -4004,10 +4069,19 @@ export default function PhotoOrganizer({
             <Fragment key={pageIndex}>
             <div
               id={`album-page-${pageIndex}`}
-              className={`relative flex flex-col transition-all duration-200 ${isReorderMode && !isSelected && !isTarget ? 'opacity-50' : ''}`}
+              className={`relative flex flex-col transition-all duration-200 ${isReorderMode && !isSelected && !isTarget ? (isMultiPicking ? 'opacity-70' : 'opacity-50') : ''}`}
             >
+              {/* Capa de toque para marcar/desmarcar (modo varias páginas) */}
+              {isMultiPicking && (
+                <button
+                  onClick={() => toggleMultiReorderPage(pageIndex)}
+                  className="absolute inset-0 z-20 w-full h-full cursor-pointer rounded-sm"
+                  aria-label={`${isSelected ? 'Desmarcar' : 'Marcar'} página ${pageIndex + 1}`}
+                  aria-pressed={isSelected}
+                />
+              )}
               {/* Capa de toque para seleccionar destino (modo reordenamiento, páginas no seleccionadas) */}
-              {isReorderMode && !isSelected && reorderTargetPage === null && (
+              {isReorderMode && !isMultiPicking && !isSelected && reorderTargetPage === null && (
                 <button
                   onClick={() => setReorderTargetPage(pageIndex)}
                   className="absolute inset-0 z-20 w-full h-full cursor-pointer rounded-sm"
@@ -4018,10 +4092,17 @@ export default function PhotoOrganizer({
               {/* Header de la página */}
               <div className="flex items-center justify-between mb-4 h-10 md:h-12">
                 <span className={`text-sm font-bold uppercase tracking-widest ${isSelected ? 'text-black' : 'text-gray-400'}`}>
-                  Página {pageIndex + 1}
-                  {isSelected && <span className="ml-2 text-xs normal-case font-normal text-gray-500">— mantén 1s para reordenar</span>}
-                </span>
-                {!isReorderMode ? (
+                  Página {pageIndex + 1}                </span>
+                {isMulti ? (
+                  <span
+                    className={`w-7 h-7 rounded-full border-2 flex items-center justify-center transition-colors ${
+                      isSelected ? 'bg-black border-black text-white' : 'bg-white border-gray-300'
+                    }`}
+                    aria-hidden
+                  >
+                    {isSelected && <Check className="w-4 h-4" />}
+                  </span>
+                ) : !isReorderMode ? (
                   <button
                     onClick={() => setAdvancedSettingsModal(pageIndex)}
                     className="flex items-center gap-1.5 px-3 md:px-4 py-1.5 md:py-2 rounded-full border-2 bg-white text-black border-gray-200 hover:border-black transition-all"
@@ -4031,25 +4112,6 @@ export default function PhotoOrganizer({
                       {t('organizer.pageSettings') || 'Ajustes'}
                     </span>
                   </button>
-                ) : isSelected ? (
-                  <div className="flex items-center gap-1.5">
-                    {!pagesLocked && (
-                      <button
-                        onClick={() => { exitReorderMode(); handleDeletePage(pageIndex); }}
-                        className="p-1.5 rounded-full border-2 bg-red-600 text-white border-red-600 hover:bg-red-700 transition-colors"
-                        title="Eliminar página"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                    <button
-                      onClick={exitReorderMode}
-                      className="p-1.5 rounded-full border-2 bg-black text-white border-black"
-                      title="Cancelar"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
                 ) : null}
               </div>
 
@@ -4096,19 +4158,19 @@ export default function PhotoOrganizer({
                 </AlbumPageFrame>
 
                 {/* Overlay de acciones al seleccionar página destino */}
-                {isTarget && reorderSelectedPage !== null && (
+                {isTarget && isMulti && reorderMultiTargeting && (
                   <div className="absolute inset-0 bg-black/65 flex flex-col items-center justify-center gap-2.5 z-10 p-3">
                     <button
-                      onClick={() => { handleSwapTwoPages(reorderSelectedPage!, pageIndex); exitReorderMode(); }}
+                      onClick={() => handleMovePagesNextTo(pageIndex, 'before')}
                       className="w-full py-3 bg-white text-black font-bold rounded-xl text-sm hover:bg-gray-100 transition-colors"
                     >
-                      ↕ Intercambiar posiciones
+                      ← Poner antes de esta
                     </button>
                     <button
-                      onClick={() => { handleMovePageToIndex(reorderSelectedPage!, pageIndex); exitReorderMode(); }}
-                      className="w-full py-3 bg-transparent text-white font-bold rounded-xl text-sm border-2 border-white/70 hover:bg-white/10 transition-colors"
+                      onClick={() => handleMovePagesNextTo(pageIndex, 'after')}
+                      className="w-full py-3 bg-white text-black font-bold rounded-xl text-sm hover:bg-gray-100 transition-colors"
                     >
-                      → Insertar en esta posición
+                      Poner después de esta →
                     </button>
                     <button
                       onClick={() => setReorderTargetPage(null)}
