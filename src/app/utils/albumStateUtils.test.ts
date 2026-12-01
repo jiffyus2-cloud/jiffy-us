@@ -14,6 +14,8 @@ import {
   swapPages,
   movePageToIndex,
   movePagesToIndex,
+  movePhotosToPage,
+  photoRoomOnPage,
   deleteOverflow,
   moveOverflowToPage,
   rippleShift,
@@ -385,6 +387,42 @@ describe('movePagesToIndex', () => {
     const before = six();
     expect(movePagesToIndex(before, [1, 2], 2, 'after')).toBe(before);
     expect(movePagesToIndex(before, [], 2, 'after')).toBe(before);
+  });
+});
+
+describe('movePhotosToPage', () => {
+  it('mueve varias fotos con recorte y texto, llenando huecos y creciendo el diseño', () => {
+    const before = albumOf(['a0', 'a1', 'a2', 'a3'], ['b0', '']);
+    before[0].crops[1] = { x: 1, y: 2, zoom: 1.5 } as any;
+    const r = movePhotosToPage(before, 0, [3, 1], 1, SQUARE);
+    expect(r.success).toBe(true);
+    expect(r.moved).toBe(2);
+    expect(r.state[0].photos).toEqual(['a0', '', 'a2']);
+    expect(r.state[1].photos).toEqual(['b0', 'a1', 'a3']);
+    expect(r.state[1].crops[1]).toEqual({ x: 1, y: 2, zoom: 1.5 });
+    expect(r.state[1].signatures).toEqual(['sig:b0', 'sig:a1', 'sig:a3']);
+    expect(bag(r.state)).toEqual(bag(before));
+    expect(hidesPhotos(r.state, SQUARE)).toBe(false);
+  });
+
+  it('todo o nada: si no caben todas no toca nada y dice cuántas caben', () => {
+    const full = Array.from({ length: 8 }, (_, i) => `b${i}`);
+    const before = albumOf(['a0', 'a1', 'a2'], full);
+    expect(photoRoomOnPage(before, 1, SQUARE)).toBe(1);
+    const r = movePhotosToPage(before, 0, [0, 1], 1, SQUARE);
+    expect(r.success).toBe(false);
+    expect(r.room).toBe(1);
+    expect(r.state).toBe(before);
+  });
+
+  it('ignora huecos vacíos y la misma página', () => {
+    const before = albumOf(['a0', '', 'a2'], []);
+    expect(movePhotosToPage(before, 0, [1], 1, SQUARE).success).toBe(false);
+    expect(movePhotosToPage(before, 0, [0], 0, SQUARE).success).toBe(false);
+    const r = movePhotosToPage(before, 0, [0, 1, 2], 1, SQUARE);
+    expect(r.moved).toBe(2);
+    expect(r.state[1].photos).toEqual(['a0', 'a2']);
+    expect(r.state[0].photos).toEqual([]);
   });
 });
 
