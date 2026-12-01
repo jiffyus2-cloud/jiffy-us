@@ -1097,6 +1097,7 @@ const OwnerDashboard: React.FC = () => {
         'Tipo de Producto': order.product?.name || order.product?.type || 'N/A',
         'Copias': orderCopies(order),
         'Formato/Tamaño': order.customization?.size || order.customization?.orientation || 'N/A',
+        'Tipo de Portada': isAlbum ? (isTela ? 'Tela' : 'Papel') : 'N/A',
         'Papel/Material': order.customization?.paper || order.customization?.material || 'N/A',
         'Título de Portada': order.coverData?.title || 'N/A', 'Subtítulo': order.coverData?.subtitle || 'N/A',
         'Año': order.coverData?.year || 'N/A', 'Layout Portada': order.coverData?.layout || 'N/A',
@@ -1294,7 +1295,7 @@ const OwnerDashboard: React.FC = () => {
       const folder = zip.folder(`imagenes_${order.id}`);
       if (!folder) throw new Error("No se pudo crear la carpeta en el ZIP.");
 
-      const { isCalendar } = getDimensions(order);
+      const { isCalendar, isAlbum } = getDimensions(order);
       const isTela = order.customization?.coverType === 'Tela' || order.customization?.material === 'Tela';
 
       // Excel
@@ -1311,6 +1312,7 @@ const OwnerDashboard: React.FC = () => {
         'Tipo de Producto': order.product?.name || order.product?.type || 'N/A',
         'Copias': orderCopies(order),
         'Formato/Tamaño': order.customization?.size || order.customization?.orientation || 'N/A',
+        'Tipo de Portada': isAlbum ? (isTela ? 'Tela' : 'Papel') : 'N/A',
         'Papel/Material': order.customization?.paper || order.customization?.material || 'N/A',
         'Título de Portada': order.coverData?.title || 'N/A', 'Subtítulo': order.coverData?.subtitle || 'N/A',
         'Año': order.coverData?.year || 'N/A', 'Layout Portada': order.coverData?.layout || 'N/A',
