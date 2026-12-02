@@ -2,6 +2,7 @@ import { db, storage } from '../lib/firebase';
 import { collection, query, where, orderBy, getDocs, doc, getDoc, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { ref, uploadString, getDownloadURL, uploadBytes } from 'firebase/storage';
 import { isDecodableImageBlob } from '../app/utils/photoHealth';
+import { SaveCancelledError } from '../app/utils/saveQueue';
 
 /**
  * Versión del esquema del documento `orders/{id}`.
@@ -424,7 +425,8 @@ export async function createDraftOrder(
   productType?: string,
   status: 'draft' | 'saved_draft' = 'draft',
   userInfo?: { name?: string; email?: string },
-  allowShrink = false
+  allowShrink = false,
+  signal?: AbortSignal
 ): Promise<SaveResult> {
   const orderRef = existingOrderId
     ? doc(db, 'orders', existingOrderId)
@@ -508,6 +510,9 @@ export async function createDraftOrder(
 
     const finalPayload = sanitizeForFirestore(JSON.parse(JSON.stringify(updatePayload)));
     assertNoLocalUrls(finalPayload);
+    // Un guardado abandonado por inactividad no debe escribir: el siguiente ya
+    // lleva datos más nuevos y este los pisaría al despertar.
+    if (signal?.aborted) throw new SaveCancelledError();
     await updateDoc(orderRef, finalPayload);
   } else {
     const createPayload = {
@@ -523,6 +528,7 @@ export async function createDraftOrder(
     };
     const finalPayload = sanitizeForFirestore(JSON.parse(JSON.stringify(createPayload)));
     assertNoLocalUrls(finalPayload);
+    if (signal?.aborted) throw new SaveCancelledError();
     await setDoc(orderRef, finalPayload);
   }
 
@@ -654,7 +660,8 @@ export async function updateOrderDesign(
   userId: string,
   designData: any,
   onProgress?: (progress: number) => void,
-  allowShrink = false
+  allowShrink = false,
+  signal?: AbortSignal
 ): Promise<SaveResult> {
   const orderRef = doc(db, 'orders', orderId);
   const folderPath = `orders/${userId}/${orderId}`;
@@ -708,6 +715,7 @@ export async function updateOrderDesign(
 
   const finalPayload = sanitizeForFirestore(JSON.parse(JSON.stringify(updatePayload)));
   assertNoLocalUrls(finalPayload);
+  if (signal?.aborted) throw new SaveCancelledError();
   await updateDoc(orderRef, finalPayload);
 
   if (onProgress) onProgress(100);
