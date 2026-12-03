@@ -325,6 +325,7 @@ export const translations = {
     // Creator
     'creator.savingTitle': 'Saving Design',
     'creator.uploading': 'Uploading files',
+    'creator.mobileDataNotice': 'If you are on mobile data, uploading your photos may take longer. Keep this screen open until it finishes.',
   },
   es: {
     // Header
@@ -643,6 +644,7 @@ export const translations = {
     // Creator
     'creator.savingTitle': 'Guardando Diseño',
     'creator.uploading': 'Subiendo archivos',
+    'creator.mobileDataNotice': 'Si estás usando datos móviles, la subida de tus fotos puede tardar más de lo normal. Mantén esta pantalla abierta hasta que termine.',
   }
 };
 

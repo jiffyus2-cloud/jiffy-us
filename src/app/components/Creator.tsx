@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router';
-import { ChevronLeft, Home, ShoppingBag, Settings, Image as ImageIcon, ShoppingCart, Loader2, Upload, BookMarked, Check, Sparkles, AlertTriangle, RefreshCw, LifeBuoy } from 'lucide-react';
+import { ChevronLeft, Home, ShoppingBag, Settings, Image as ImageIcon, ShoppingCart, Loader2, Upload, BookMarked, Check, Sparkles, AlertTriangle, RefreshCw, LifeBuoy, Signal } from 'lucide-react';
 import ProductSelection, { ProductType } from './ProductSelection';
 import AlbumCustomization, { CustomizationOptions } from './AlbumCustomization';
 import PhotoOrganizer from './PhotoOrganizer';
@@ -1495,6 +1495,13 @@ export default function Creator() {
               <div className="flex justify-between w-full text-xs font-bold text-gray-400 uppercase tracking-widest">
                 <span>{t('creator.uploading')}</span>
                 <span>{uploadProgress}%</span>
+              </div>
+
+              {/* Safari (iPhone) no informa si la conexión es wifi o datos, así
+                  que el aviso se muestra siempre. */}
+              <div className="mt-5 flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2.5 text-left">
+                <Signal className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="text-xs text-amber-800 leading-snug">{t('creator.mobileDataNotice')}</p>
               </div>
             </div>
 
