@@ -17,5 +17,10 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
+// Por defecto Firebase reintenta cada subida hasta 10 min y cada operación 2 min:
+// con mala red el botón "Guardar borrador" parecía trabado. Mejor fallar antes
+// (el guardado se aborta entero y el diseño sigue intacto) y dejar reintentar.
+storage.maxUploadRetryTime = 2 * 60 * 1000;
+storage.maxOperationRetryTime = 60 * 1000;
 
 export { app, auth, db, storage };

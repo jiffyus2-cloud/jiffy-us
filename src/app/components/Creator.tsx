@@ -18,6 +18,12 @@ import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updat
 import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
+import { createSaveQueue, withTimeout, isDefinitelyOffline, SaveTimeoutError, SaveCancelledError, type SaveTaskContext, type EnqueueOptions } from '../utils/saveQueue';
+
+/** Tiempo máximo sin avance (ninguna foto subida) antes de abandonar un guardado. */
+const SAVE_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+/** Consulta del tope de borradores antes de crear uno nuevo. */
+const DRAFT_LIMIT_CHECK_TIMEOUT_MS = 20 * 1000;
 
 const DB_NAME = 'JiffyAppDB';
 const STORE_NAME = 'drafts';
@@ -133,6 +139,8 @@ export default function Creator() {
   const [savedDrafts, setSavedDrafts] = useState<any[]>([]);
   const [showDraftPrompt, setShowDraftPrompt] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
+  /** El clic está esperando a que termine un guardado anterior (p. ej. un autoguardado). */
+  const [waitingPreviousSave, setWaitingPreviousSave] = useState(false);
   const [draftSaveSuccess, setDraftSaveSuccess] = useState(false);
   const [showDraftHint, setShowDraftHint] = useState(false);
   const [autoSaveBanner, setAutoSaveBanner] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
@@ -209,29 +217,18 @@ export default function Creator() {
   // createDraftOrder en paralelo sobre el mismo documento; como cada uno sube N
   // imágenes y tarda distinto, el que salió con datos más viejos podía escribir
   // el último y borrar las fotos añadidas entre medias.
+  //
+  // Cada guardado corre con un vigilante (utils/saveQueue): si pasa
+  // SAVE_IDLE_TIMEOUT_MS sin avanzar, se abandona con SaveTimeoutError y la cola
+  // sigue. Antes, un autoguardado colgado (sin red) dejaba detrás, esperando para
+  // siempre, al clic en "Guardar borrador", y el botón no paraba de cargar.
   // ───────────────────────────────────────────────────────────────────────────
-  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
-  const saveSeqRef = useRef(0);
-
+  const saveQueueRef = useRef<ReturnType<typeof createSaveQueue> | null>(null);
+  if (!saveQueueRef.current) saveQueueRef.current = createSaveQueue({ idleTimeoutMs: SAVE_IDLE_TIMEOUT_MS });
   const enqueueSave = <T,>(
-    task: () => Promise<T>,
-    opts?: { coalescable?: boolean; onSkip?: () => T }
-  ): Promise<T> => {
-    const ticket = ++saveSeqRef.current;
-    const run = saveQueueRef.current.then(
-      () => {
-        // Un autoguardado que ya fue superado por otro posterior no aporta nada.
-        if (opts?.coalescable && ticket !== saveSeqRef.current) {
-          return Promise.resolve(opts.onSkip ? opts.onSkip() : (undefined as unknown as T));
-        }
-        return task();
-      },
-      // Encadenar aunque el guardado anterior haya fallado.
-      () => task()
-    );
-    saveQueueRef.current = run.then(() => undefined, () => undefined);
-    return run;
-  };
+    task: (ctx: SaveTaskContext) => Promise<T>,
+    opts?: EnqueueOptions<T>
+  ): Promise<T> => saveQueueRef.current!.enqueue(task, opts);
 
   /**
    * Espejo del estado de diseño, refrescado en cada render. Los guardados leen de aquí
@@ -311,9 +308,10 @@ export default function Creator() {
     overrides?: Parameters<typeof buildDesignData>[0];
     coalescable?: boolean;
     allowShrink?: boolean;
+    onStart?: () => void;
   }): Promise<string | null> =>
     enqueueSave<string | null>(
-      async () => {
+      async ({ signal, heartbeat }) => {
         const { activeProduct, designData } = buildDesignData(opts?.overrides);
         if (!activeProduct) return activeDraftIdRef.current;
 
@@ -324,12 +322,14 @@ export default function Creator() {
           assist?.userId ?? user!.uid,
           designData,
           activeProduct,
-          opts?.onProgress,
+          // Cada foto subida cuenta como avance para el vigilante de la cola.
+          (progress) => { heartbeat(); opts?.onProgress?.(progress); },
           activeDraftIdRef.current || resumingOrderId || undefined,
           designRef.current.selectedProduct || undefined,
           opts?.status ?? 'saved_draft',
           assist ? undefined : currentUserInfo(),
-          opts?.allowShrink ?? false
+          opts?.allowShrink ?? false,
+          signal
         );
 
         updateActiveDraftId(result.orderId);
@@ -341,7 +341,7 @@ export default function Creator() {
       },
       // null = "no se guardó" (coalescado). Así el llamante no muestra el banner
       // de éxito por un guardado que en realidad nunca ocurrió.
-      { coalescable: opts?.coalescable, onSkip: () => null }
+      { coalescable: opts?.coalescable, onSkip: () => null, onStart: opts?.onStart }
     );
 
   /**
@@ -349,6 +349,13 @@ export default function Creator() {
    * Devuelve `true` si el error ya fue manejado aquí.
    */
   const handleSaveError = (e: unknown, opts?: { onConfirmShrink?: () => void }): boolean => {
+    if (e instanceof SaveTimeoutError || e instanceof SaveCancelledError) {
+      setAutoSaveBanner({
+        text: isDefinitelyOffline() ? t('creator.saveOffline') : t('creator.saveTimeout'),
+        tone: 'error',
+      });
+      return true;
+    }
     if (e instanceof PhotoUploadError) {
       setUploadFailure({
         urls: e.failures.map(f => f.sourceUrl),
@@ -386,13 +393,16 @@ export default function Creator() {
    * verdad. Las locales nuevas se comprueban al subirlas (orderService). Lo ya
    * comprobado en la sesión no se vuelve a descargar.
    */
-  const auditSavedPhotos = async (overrides?: Parameters<typeof buildDesignData>[0]): Promise<{ refs: PhotoRef[]; kind: 'album' | 'calendar' }> => {
+  const auditSavedPhotos = async (
+    overrides?: Parameters<typeof buildDesignData>[0],
+    onProgress?: () => void,
+  ): Promise<{ refs: PhotoRef[]; kind: 'album' | 'calendar' }> => {
     const kind = designRef.current.selectedProduct === 'calendar' ? 'calendar' : 'album';
     try {
       const { designData } = buildDesignData(overrides);
       const refs = collectDesignPhotos(designData.photos as any[], designData.coverData?.image, kind)
         .filter(r => !isLocalPhotoUrl(r.url));
-      return { refs: await findBrokenPhotos(refs), kind };
+      return { refs: await findBrokenPhotos(refs, { onProgress }), kind };
     } catch (e) {
       // La comprobación nunca debe impedir guardar.
       console.warn('[Creator] No se pudo comprobar las fotos guardadas', e);
@@ -782,24 +792,40 @@ export default function Creator() {
   const handleSaveDraft = async () => {
     if (!user) return;
     if (currentStep === 'product' || currentStep === 'checkout') return;
+    if (isSavingDraft) return;
 
+    // Sin red, Firestore no rechaza la escritura: se queda esperando a que vuelva.
+    if (isDefinitelyOffline()) {
+      setAutoSaveBanner({ text: t('creator.saveOffline'), tone: 'error' });
+      return;
+    }
+
+    // Si se confirma "guardar con menos fotos", el reintento sigue después de este
+    // `finally`: el spinner lo apaga el propio reintento.
+    let handedOffToRetry = false;
+    setIsSavingDraft(true);
     try {
       // El tope de borradores solo aplica al crear uno nuevo; al actualizar (y en
       // modo asistencia siempre se actualiza el del cliente) no hay que consultarlo.
       const isUpdatingExisting = activeDraftIdRef.current !== null;
       if (!isUpdatingExisting) {
-        const currentDrafts = await getUserSavedDrafts(user.uid);
+        const currentDrafts = await withTimeout(getUserSavedDrafts(user.uid), DRAFT_LIMIT_CHECK_TIMEOUT_MS);
         if (currentDrafts.length >= storagePolicy.maxDraftsPerUser) {
           alert(t('draft.limitReached', { max: storagePolicy.maxDraftsPerUser }));
           return;
         }
       }
 
-      setIsSavingDraft(true);
-
       const attempt = async (allowShrink: boolean) => {
         const audit = await auditSavedPhotos();
-        const newDraftId = await persistDraft({ status: 'saved_draft', allowShrink });
+        // Si hay un guardado anterior en curso (un autoguardado), este espera
+        // detrás: decirlo en el botón en vez de un "Guardando…" sin explicación.
+        if (saveQueueRef.current!.isBusy()) setWaitingPreviousSave(true);
+        const newDraftId = await persistDraft({
+          status: 'saved_draft',
+          allowShrink,
+          onStart: () => setWaitingPreviousSave(false),
+        });
         if (audit.refs.length > 0) setBrokenPhotosWarning({ ...audit, context: 'saved' });
 
         setSavedDrafts(prev => {
@@ -817,12 +843,19 @@ export default function Creator() {
       try {
         await attempt(false);
       } catch (e) {
+        setWaitingPreviousSave(false);
         const handled = handleSaveError(e, {
           onConfirmShrink: () => {
-            attempt(true).catch(err => {
-              console.error('Error saving draft (reintento)', err);
-              if (!handleSaveError(err)) alert(t('error.savingDraft'));
-            });
+            handedOffToRetry = true;
+            attempt(true)
+              .catch(err => {
+                console.error('Error saving draft (reintento)', err);
+                if (!handleSaveError(err)) alert(t('error.savingDraft'));
+              })
+              .finally(() => {
+                setWaitingPreviousSave(false);
+                setIsSavingDraft(false);
+              });
           },
         });
         if (!handled) {
@@ -832,40 +865,63 @@ export default function Creator() {
       }
     } catch (e) {
       console.error('Error saving draft', e);
-      alert(t('error.savingDraft'));
+      if (!handleSaveError(e)) alert(t('error.savingDraft'));
     } finally {
-      setIsSavingDraft(false);
+      if (!handedOffToRetry) {
+        setWaitingPreviousSave(false);
+        setIsSavingDraft(false);
+      }
     }
   };
 
   const handleSavePaidOrderChanges = async () => {
     if (!user || !editingPaidOrderId) return;
+    if (isSavingDraft) return;
+    if (isDefinitelyOffline()) {
+      setAutoSaveBanner({ text: t('creator.saveOffline'), tone: 'error' });
+      return;
+    }
+    let handedOffToRetry = false;
     setIsSavingDraft(true);
     setUploadProgress(0);
-    const attempt = (allowShrink: boolean) =>
-      enqueueSave(async () => {
-        const audit = await auditSavedPhotos();
+    const attempt = (allowShrink: boolean) => {
+      if (saveQueueRef.current!.isBusy()) setWaitingPreviousSave(true);
+      return enqueueSave(async ({ signal, heartbeat }) => {
+        const audit = await auditSavedPhotos(undefined, heartbeat);
         if (audit.refs.length > 0) setBrokenPhotosWarning({ ...audit, context: 'saved' });
         const { designData } = buildDesignData();
         const result = await updateOrderDesign(
-          editingPaidOrderId, user.uid, designData, setUploadProgress, allowShrink
+          editingPaidOrderId, user.uid, designData,
+          (progress) => { heartbeat(); setUploadProgress(progress); },
+          allowShrink, signal
         );
         if (Object.keys(result.uploadedUrlMap).length > 0) {
           setUploadedUrlMap(prev => ({ ...prev, ...result.uploadedUrlMap }));
         }
         setDraftSaveSuccess(true);
         setTimeout(() => setDraftSaveSuccess(false), 2500);
-      });
+      }, { onStart: () => setWaitingPreviousSave(false) });
+    };
+
+    const done = () => {
+      setWaitingPreviousSave(false);
+      setIsSavingDraft(false);
+      setUploadProgress(0);
+    };
 
     try {
       await attempt(false);
     } catch (e) {
+      setWaitingPreviousSave(false);
       const handled = handleSaveError(e, {
         onConfirmShrink: () => {
-          attempt(true).catch(err => {
-            console.error('Error saving paid order changes (reintento)', err);
-            if (!handleSaveError(err)) alert(t('error.savingDraft'));
-          });
+          handedOffToRetry = true;
+          attempt(true)
+            .catch(err => {
+              console.error('Error saving paid order changes (reintento)', err);
+              if (!handleSaveError(err)) alert(t('error.savingDraft'));
+            })
+            .finally(done);
         },
       });
       if (!handled) {
@@ -873,8 +929,7 @@ export default function Creator() {
         alert(t('error.savingDraft'));
       }
     } finally {
-      setIsSavingDraft(false);
-      setUploadProgress(0);
+      if (!handedOffToRetry) done();
     }
   };
 
@@ -963,6 +1018,12 @@ export default function Creator() {
     if (!user) return;
     if (!designRef.current.selectedProduct) return;
     if (uploadFailure) return; // hay fotos sin subir: no insistir en bucle
+    // Sin red el guardado se quedaría colgado en la cola: dejar los cambios como
+    // pendientes para el próximo intento (temporizador o al ocultar la pestaña).
+    if (isDefinitelyOffline()) {
+      hasUnsavedChangesRef.current = true;
+      return;
+    }
 
     if (!opts?.silentUi) setIsSaving(true);
     try {
@@ -1231,7 +1292,7 @@ export default function Creator() {
                 )}
                 <span className="hidden sm:inline">
                   {isSavingDraft
-                    ? t('common.saving')
+                    ? (waitingPreviousSave ? t('creator.waitingPreviousSave') : t('common.saving'))
                     : draftSaveSuccess
                     ? (editingPaidOrderId || adminEdit ? t('creator.changesSaved') : t('draft.saved'))
                     : (editingPaidOrderId || adminEdit ? t('creator.saveChanges') : t('draft.saveDraft'))}
