@@ -622,6 +622,20 @@ export async function getUserOrders(userId: string) {
  */
 export const ASSISTABLE_DRAFT_STATUSES: readonly string[] = ['draft', 'saved_draft', 'pending_payment'];
 
+/**
+ * Pedidos ya pagados que todavía se pueden editar (columna "Pagado" del panel).
+ * Se edita el diseño, nunca el número de páginas: es lo que se cobró.
+ */
+export const PAID_EDITABLE_STATUSES: readonly string[] = ['paid', 'mock_paid'];
+
+/** Un guardado sobre un pedido pagado cambiaría su número de páginas. */
+export class PageCountChangedError extends Error {
+  constructor(public before: number, public after: number) {
+    super(`El pedido pagado tiene ${before} páginas y el guardado dejaría ${after}`);
+    this.name = 'PageCountChangedError';
+  }
+}
+
 export async function getUserSavedDrafts(userId: string) {
   const ordersRef = collection(db, 'orders');
   const q = query(
@@ -671,9 +685,22 @@ export async function updateOrderDesign(
   const existingData = productSnap.data();
   const productString = String(existingData.productType || existingData.product?.type || '').toLowerCase();
 
+  // Pedido pagado: el número de páginas es lo cobrado. Se comprueba ANTES de
+  // subir nada, con el diseño tal cual (una página por entrada de `photos`).
+  const isPaidOrder = PAID_EDITABLE_STATUSES.includes(existingData.status);
+  const paidPageCount = Array.isArray(existingData.pages) ? existingData.pages.length : 0;
+  const isAlbumDesign = Array.isArray(designData.photos) && designData.photos.some((p: any) => Array.isArray(p));
+  if (isPaidOrder && paidPageCount > 0 && isAlbumDesign && designData.photos.length !== paidPageCount) {
+    throw new PageCountChangedError(paidPageCount, designData.photos.length);
+  }
+
   const assets = await processDesignAssets(
     designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress
   );
+
+  if (isPaidOrder && paidPageCount > 0 && assets.finalPages.length > 0 && assets.finalPages.length !== paidPageCount) {
+    throw new PageCountChangedError(paidPageCount, assets.finalPages.length);
+  }
 
   if (assets.failures.length > 0) {
     throw new PhotoUploadError(assets.failures);
