@@ -1050,12 +1050,18 @@ export default function Creator() {
       return;
     }
 
-    if (!opts?.silentUi) setIsSaving(true);
+    if (!opts?.silentUi) {
+      setUploadProgress(0);
+      setIsSaving(true);
+    }
     try {
       const saved = await persistDraft({
         status: 'saved_draft',
         overrides: customizationOverride ? { customization: customizationOverride } : undefined,
         coalescable: true,
+        // Con el modal visible la barra debe moverse: antes este guardado no
+        // pasaba progreso y se quedaba en 0 % durante toda la subida.
+        onProgress: opts?.silentUi ? undefined : (progress) => setUploadProgress(progress),
       });
       if (saved) {
         setAutoSaveBanner({ text: 'Borrador guardado automáticamente', tone: 'ok' });
