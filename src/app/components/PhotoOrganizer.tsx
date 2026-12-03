@@ -92,7 +92,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useStoreConfig } from '../context/StoreConfigContext';
 import { getAlbumPrice } from '../utils/albumPricing';
 import type { CustomizationOptions } from './AlbumCustomization';
-import ImageCropper from './ImageCropper';
+import PreviewImageCropper from './PreviewImageCropper';
 import CropModal from './CropModal';
 import { Switch } from './ui/switch';
 import { PageRangeSlider } from './ui/page-range-slider';
@@ -241,7 +241,7 @@ const AlbumEditorPhotoSlot: React.FC<{
             onPointerDown={isEditing ? e => onDragStart(pageIndex, photoIndex, e) : undefined}
             style={isEditing ? { touchAction: 'none', userSelect: 'none' } : undefined}
           >
-            <ImageCropper
+            <PreviewImageCropper
               src={photo}
               position={crop || { x: 50, y: 50, zoom: 1 }}
               onError={onPhotoError}
