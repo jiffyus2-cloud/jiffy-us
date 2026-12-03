@@ -10,6 +10,7 @@ import {
   purgeExpiredPendingPhotos,
   findPendingPhotoBySignature,
 } from '../utils/photoStore';
+import { registerPhotoSignature } from '../utils/uploadLedger';
 import {
   fromPropsToAlbumState,
   fromAlbumStateToProps,
@@ -568,6 +569,7 @@ export default function PhotoOrganizer({
             metadata: { name: row.name, size: row.size, type: row.type, lastModified: row.lastModified },
           });
           pendingFileKeysRef.current.set(url, row.signature);
+          registerPhotoSignature(url, row.signature);
           sessionKeysRef.current.add(row.signature);
         } catch {
           // un blob ilegible no debe impedir recuperar los demás
@@ -1046,6 +1048,7 @@ export default function PhotoOrganizer({
     // Registrar URL→clave para que handleFinalizeSetup pueda construir fileSignatures
     accepted.forEach(({ file, data }) => {
       pendingFileKeysRef.current.set(data.url, getFileKey(file));
+      registerPhotoSignature(data.url, getFileKey(file));
     });
     // Transferir info de baja resolución (clave→info) a la URL nueva definitiva
     const newLowResInfo: Record<string, {width: number, height: number}> = {};
@@ -1319,6 +1322,7 @@ export default function PhotoOrganizer({
         return;
       }
       sessionKeysRef.current.add(key);
+      registerPhotoSignature(newUrl, key);
 
       if (targetPhotoIndex !== undefined && targetPhotoIndex >= 0) {
         while (pagePhotos.length <= targetPhotoIndex) pagePhotos.push('');
@@ -2016,6 +2020,7 @@ export default function PhotoOrganizer({
       let newUrl: string;
       try {
         newUrl = URL.createObjectURL(stored.blob);
+        registerPhotoSignature(newUrl, signature);
       } catch {
         stillBroken.push(url);
         continue;

@@ -325,6 +325,8 @@ export const translations = {
     // Creator
     'creator.savingTitle': 'Saving Design',
     'creator.uploading': 'Uploading files',
+    'creator.uploadCount': '{done} of {total} photos',
+    'creator.uploadRetrying': 'The connection dropped. Retrying automatically from where it left off; photos already uploaded will not be uploaded again.',
     'creator.mobileDataNotice': 'If you are on mobile data, uploading your photos may take longer. Keep this screen open until it finishes.',
   },
   es: {
@@ -644,6 +646,8 @@ export const translations = {
     // Creator
     'creator.savingTitle': 'Guardando Diseño',
     'creator.uploading': 'Subiendo archivos',
+    'creator.uploadCount': '{done} de {total} fotos',
+    'creator.uploadRetrying': 'Se interrumpió la conexión. Reintentando solo desde donde quedó; las fotos ya subidas no se vuelven a subir.',
     'creator.mobileDataNotice': 'Si estás usando datos móviles, la subida de tus fotos puede tardar más de lo normal. Mantén esta pantalla abierta hasta que termine.',
   }
 };
