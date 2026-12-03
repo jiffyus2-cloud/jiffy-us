@@ -24,6 +24,8 @@ import {
   createCustomAlbumOrder,
   buildLoosePhotos,
   resolveProductString,
+  updateOrderDesign,
+  PageCountChangedError,
   type UploadContext,
 } from './orderService';
 
@@ -221,5 +223,49 @@ describe('buildLoosePhotos (calendario)', () => {
     expect(storage.uploadBytes).not.toHaveBeenCalled();
     expect(ctx.failures).toEqual([{ pageIndex: 0, slotIndex: 0, sourceUrl: 'blob:http://x/broken', reason: 'unreadable' }]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('updateOrderDesign sobre un pedido pagado', () => {
+  const url = (i: number) => `https://firebasestorage.googleapis.com/o/p${i}.jpg?alt=media`;
+  const paidOrder = (status: string, pages: number) => ({
+    exists: () => true,
+    data: () => ({
+      status, productType: 'album',
+      pages: Array.from({ length: pages }, (_, i) => ({ pageIndex: i, images: [url(i)] })),
+    }),
+  });
+  const design = (pages: number) => ({
+    customization: {}, photos: Array.from({ length: pages }, (_, i) => [url(i)]),
+  });
+
+  beforeEach(async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.doc).mockReturnValue({ id: 'paid-1' } as any);
+    vi.mocked(firestore.updateDoc).mockClear();
+  });
+
+  it('rechaza un guardado que cambia el número de páginas y no escribe nada', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockResolvedValue(paidOrder('paid', 4) as any);
+    await expect(updateOrderDesign('paid-1', 'uid-1', design(6))).rejects.toBeInstanceOf(PageCountChangedError);
+    await expect(updateOrderDesign('paid-1', 'uid-1', design(3))).rejects.toBeInstanceOf(PageCountChangedError);
+    expect(firestore.updateDoc).not.toHaveBeenCalled();
+  });
+
+  it('con las mismas páginas guarda sin tocar el estado del pedido', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockResolvedValue(paidOrder('mock_paid', 4) as any);
+    await updateOrderDesign('paid-1', 'uid-1', design(4));
+    const payload = vi.mocked(firestore.updateDoc).mock.calls[0][1] as any;
+    expect(payload.pages).toHaveLength(4);
+    expect(payload.status).toBeUndefined();
+  });
+
+  it('un borrador sí puede cambiar de páginas', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockResolvedValue(paidOrder('saved_draft', 4) as any);
+    await updateOrderDesign('paid-1', 'uid-1', design(6));
+    expect(firestore.updateDoc).toHaveBeenCalledTimes(1);
   });
 });

@@ -271,6 +271,8 @@ export const translations = {
     // Creator - assist mode (store admin editing a customer's draft)
     'creator.assistMode': 'Assist mode',
     'creator.assistEditing': "You are editing draft #{id} for {customer}. Changes are saved to the customer's account.",
+    'creator.assistEditingPaid': "You are editing paid order #{id} for {customer}. You can change photos and content, but not the number of pages.",
+    'creator.pageCountLockedError': 'Not saved: this paid order has {before} pages and the change would leave {after}. The number of pages cannot change.',
     'creator.assistBack': 'Back to dashboard',
     'creator.assistNotFound': 'This draft no longer exists.',
     'creator.assistWrongStatus': 'This order is in "{status}" state and can no longer be edited as a draft.',
@@ -587,6 +589,8 @@ export const translations = {
     // Creator - modo asistencia (el admin edita el borrador de un cliente)
     'creator.assistMode': 'Modo asistencia',
     'creator.assistEditing': 'Estás editando el borrador #{id} de {customer}. Los cambios se guardan en la cuenta del cliente.',
+    'creator.assistEditingPaid': 'Estás editando el pedido pagado #{id} de {customer}. Puedes cambiar fotos y contenido, pero no el número de páginas.',
+    'creator.pageCountLockedError': 'No se guardó: este pedido pagado tiene {before} páginas y el cambio dejaría {after}. El número de páginas no se puede cambiar.',
     'creator.assistBack': 'Volver al panel',
     'creator.assistNotFound': 'Este borrador ya no existe.',
     'creator.assistWrongStatus': 'Este pedido está en estado "{status}" y ya no se puede editar como borrador.',

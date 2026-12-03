@@ -14,7 +14,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useCart } from '../context/CartContext';
 import { useStoragePolicy } from '../../hooks/useStoragePolicy';
 import { Album, Calendar, CustomAlbumProduct, BASE_ALBUM, BASE_CALENDAR, BASE_CUSTOM_ALBUM } from '../types/products';
-import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, ASSISTABLE_DRAFT_STATUSES } from '../../services/orderService';
+import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, PageCountChangedError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES } from '../../services/orderService';
 import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
@@ -87,6 +87,8 @@ interface AdminEditContext {
   status: string;
   customerName?: string;
   customerEmail?: string;
+  /** Pedido ya pagado: se edita sin cambiar el número de páginas ni el estado. */
+  paid?: boolean;
 }
 
 const detectProductType = (order: any): ProductType => {
@@ -361,6 +363,13 @@ export default function Creator() {
         urls: e.failures.map(f => f.sourceUrl),
         count: e.failures.length,
         unreadable: e.failures.filter(f => f.reason === 'unreadable').length,
+      });
+      return true;
+    }
+    if (e instanceof PageCountChangedError) {
+      setAutoSaveBanner({
+        text: t('creator.pageCountLockedError', { before: e.before, after: e.after }),
+        tone: 'error',
       });
       return true;
     }
@@ -681,7 +690,8 @@ export default function Creator() {
             setAdminEditError(t('creator.assistNotFound'));
             return;
           }
-          if (!ASSISTABLE_DRAFT_STATUSES.includes(order.status)) {
+          const isPaid = PAID_EDITABLE_STATUSES.includes(order.status);
+          if (!ASSISTABLE_DRAFT_STATUSES.includes(order.status) && !isPaid) {
             setAdminEditError(t('creator.assistWrongStatus', { status: order.status }));
             return;
           }
@@ -696,6 +706,7 @@ export default function Creator() {
             status: order.status,
             customerName: order.shippingAddress?.name || order.customerName || undefined,
             customerEmail: order.shippingAddress?.email || order.customerEmail || undefined,
+            paid: isPaid,
           };
           // El ref va ANTES de restaurar: los efectos que disparan los setState de
           // abajo (pista de borrador, autoguardado) ya tienen que verlo.
@@ -704,7 +715,14 @@ export default function Creator() {
 
           const detectedType = detectProductType(order);
           restoreDesignToState(buildDesignDataFromOrder(order, detectedType), order.product, detectedType);
-          updateActiveDraftId(order.id);
+          if (isPaid) {
+            // Mismo camino que cuando el cliente edita su pedido pagado: sin
+            // autoguardado (que lo volvería borrador) y con páginas bloqueadas.
+            setEditingPaidOrderId(order.id);
+            setIsPageCountLocked(true);
+          } else {
+            updateActiveDraftId(order.id);
+          }
         } catch (e) {
           console.error('Error abriendo el borrador en modo asistencia', e);
           setAdminEditError(t('creator.assistLoadError'));
@@ -874,7 +892,11 @@ export default function Creator() {
     }
   };
 
-  const handleSavePaidOrderChanges = async () => {
+  const handleSavePaidOrderChanges = async (opts?: {
+    overrides?: Parameters<typeof buildDesignData>[0];
+    /** Modo asistencia: al confirmar, volver al panel tras guardar. */
+    returnToDashboard?: boolean;
+  }) => {
     if (!user || !editingPaidOrderId) return;
     if (isSavingDraft) return;
     if (isDefinitelyOffline()) {
@@ -887,11 +909,13 @@ export default function Creator() {
     const attempt = (allowShrink: boolean) => {
       if (saveQueueRef.current!.isBusy()) setWaitingPreviousSave(true);
       return enqueueSave(async ({ signal, heartbeat }) => {
-        const audit = await auditSavedPhotos(undefined, heartbeat);
+        const audit = await auditSavedPhotos(opts?.overrides, heartbeat);
         if (audit.refs.length > 0) setBrokenPhotosWarning({ ...audit, context: 'saved' });
-        const { designData } = buildDesignData();
+        const { designData } = buildDesignData(opts?.overrides);
+        // En modo asistencia el pedido es del cliente: su uid decide la carpeta.
+        const ownerUid = adminEditRef.current?.userId ?? user.uid;
         const result = await updateOrderDesign(
-          editingPaidOrderId, user.uid, designData,
+          editingPaidOrderId, ownerUid, designData,
           (progress) => { heartbeat(); setUploadProgress(progress); },
           allowShrink, signal
         );
@@ -900,6 +924,7 @@ export default function Creator() {
         }
         setDraftSaveSuccess(true);
         setTimeout(() => setDraftSaveSuccess(false), 2500);
+        if (opts?.returnToDashboard && audit.refs.length === 0) navigate('/owner-dashboard');
       }, { onStart: () => setWaitingPreviousSave(false) });
     };
 
@@ -1088,7 +1113,9 @@ export default function Creator() {
   const handleCustomizationComplete = (options: CustomizationOptions) => {
     setCustomization(options);
     setCurrentStep('organize');
-    autoSaveDraftSilently(options);
+    // Un pedido pagado solo se guarda explícitamente: el autoguardado crearía un
+    // borrador aparte (o lo volvería borrador).
+    if (!editingPaidOrderId) autoSaveDraftSilently(options);
   };
 
   const handleCalendarCustomizationComplete = (options: CalendarCustomizationOptions) => {
@@ -1098,6 +1125,10 @@ export default function Creator() {
 
   const handleCalendarPhotosComplete = (uploadedPhotos: string[]) => {
     setCalendarPhotos(uploadedPhotos);
+    if (editingPaidOrderId) {
+      handleSavePaidOrderChanges({ overrides: { photos: uploadedPhotos }, returnToDashboard: !!adminEditRef.current });
+      return;
+    }
     if (adminEditRef.current) {
       handleAdminSaveAndReturn({ photos: uploadedPhotos });
       return;
@@ -1223,7 +1254,7 @@ export default function Creator() {
           onPageLayoutsChange={setPageLayouts}
           pageLayoutVariants={pageLayoutVariants}
           onPageLayoutVariantsChange={setPageLayoutVariants}
-          onComplete={() => adminEdit ? handleAdminSaveAndReturn() : editingPaidOrderId ? handleSavePaidOrderChanges() : handleCheckoutRedirect()}
+          onComplete={() => editingPaidOrderId ? handleSavePaidOrderChanges({ returnToDashboard: !!adminEdit }) : adminEdit ? handleAdminSaveAndReturn() : handleCheckoutRedirect()}
           pagesLocked={isPageCountLocked}
           initialFileSignatures={fileSignatures.length > 0 ? fileSignatures : undefined}
           isSaving={isSaving}
@@ -1273,7 +1304,7 @@ export default function Creator() {
           {user && currentStep !== 'product' && currentStep !== 'checkout' && currentStep !== 'custom-album-info' && (
             <div className="relative">
               <button
-                onClick={editingPaidOrderId ? handleSavePaidOrderChanges : handleSaveDraft}
+                onClick={editingPaidOrderId ? () => handleSavePaidOrderChanges() : handleSaveDraft}
                 disabled={isSavingDraft}
                 className={`flex items-center gap-2 px-3 py-1.5 text-sm font-medium border rounded-lg transition-all disabled:opacity-50 ${
                   editingPaidOrderId || adminEdit
@@ -1332,7 +1363,7 @@ export default function Creator() {
             <span>
               <strong>{t('creator.assistMode')}</strong>
               {' — '}
-              {t('creator.assistEditing', {
+              {t(adminEdit.paid ? 'creator.assistEditingPaid' : 'creator.assistEditing', {
                 id: adminEdit.orderId.slice(0, 8).toUpperCase(),
                 customer: adminEdit.customerName || adminEdit.customerEmail || adminEdit.userId,
               })}
@@ -1551,8 +1582,8 @@ export default function Creator() {
               {uploadFailure.unreadable < uploadFailure.count && <button
                 onClick={() => {
                   setUploadFailure(null);
-                  if (adminEdit) handleAdminSaveAndReturn();
-                  else if (editingPaidOrderId) handleSavePaidOrderChanges();
+                  if (editingPaidOrderId) handleSavePaidOrderChanges({ returnToDashboard: !!adminEdit });
+                  else if (adminEdit) handleAdminSaveAndReturn();
                   else handleCheckoutRedirect();
                 }}
                 className="flex-1 flex items-center justify-center gap-2 bg-black text-white font-semibold py-3 rounded-xl hover:bg-gray-800 transition-colors"

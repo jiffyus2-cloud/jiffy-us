@@ -700,6 +700,15 @@ const OwnerDashboard: React.FC = () => {
     navigate('/create', { state: { adminEditOrder: order.id } });
   };
 
+  /**
+   * Abre un pedido de la columna "Pagado" en el editor (mismo modo asistencia).
+   * El editor bloquea el número de páginas —es lo que se cobró— y guarda sin
+   * cambiar el estado del pedido.
+   */
+  const handleEditPaidOrder = (order: Order) => {
+    navigate('/create', { state: { adminEditOrder: order.id } });
+  };
+
   const handleDeleteOrder = async (orderId: string) => {
     if (!window.confirm('¿Estás seguro de que quieres eliminar este pedido? Esta acción no se puede deshacer.')) return;
     try {
@@ -1595,6 +1604,9 @@ const OwnerDashboard: React.FC = () => {
                                 {/* Acciones */}
                                 <div className="flex items-center gap-1.5">
                                   <button onClick={() => handleViewDetails(order)} className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors" title="Ver detalles"><Eye className="w-4 h-4" /></button>
+                                  {col.id === 'pagado' && (
+                                    <button onClick={() => handleEditPaidOrder(order)} className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors" title="Editar álbum (sin cambiar el número de páginas)" aria-label="Editar álbum"><Pencil className="w-4 h-4" /></button>
+                                  )}
                                   {downloadProgress.orderId === order.id ? (
                                     <div className="flex-1 flex items-center gap-1.5">
                                       <div className="flex-1 bg-gray-200 rounded-full h-1.5">
