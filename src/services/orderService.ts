@@ -1,6 +1,6 @@
 import { db, storage } from '../lib/firebase';
 import { collection, query, where, orderBy, getDocs, doc, getDoc, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
-import { ref, uploadString, getDownloadURL, uploadBytes } from 'firebase/storage';
+import { ref, uploadString, getDownloadURL, uploadBytesResumable } from 'firebase/storage';
 import { isDecodableImageBlob } from '../app/utils/photoHealth';
 import { SaveCancelledError } from '../app/utils/saveQueue';
 
@@ -146,7 +146,49 @@ export function assertNoLocalUrls(payload: any): void {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function uploadImage(path: string, imageData: string): Promise<string> {
+/**
+ * Sube un blob informando del avance POR BYTES. Con `uploadBytes` (de un solo
+ * golpe) no había ninguna señal hasta terminar cada foto: una original de iPhone
+ * por datos móviles tarda minutos, la barra se quedaba en 0 % («congelado») y el
+ * vigilante de la cola podía abandonar como "colgada" una subida que sí avanzaba.
+ * Si `signal` se aborta, la subida se cancela de verdad (antes seguía gastando
+ * red en segundo plano y competía con el reintento del usuario).
+ */
+function uploadBlobWithProgress(
+  storageRef: ReturnType<typeof ref>,
+  blob: Blob,
+  onFraction?: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new SaveCancelledError()); return; }
+    const task = uploadBytesResumable(storageRef, blob);
+    const onAbort = () => task.cancel();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    task.on(
+      'state_changed',
+      snap => {
+        if (snap.totalBytes > 0) onFraction?.(snap.bytesTransferred / snap.totalBytes);
+      },
+      error => {
+        cleanup();
+        reject(signal?.aborted ? new SaveCancelledError() : error);
+      },
+      () => {
+        cleanup();
+        getDownloadURL(task.snapshot.ref).then(resolve, reject);
+      },
+    );
+  });
+}
+
+async function uploadImage(
+  path: string,
+  imageData: string,
+  onFraction?: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<string> {
   const storageRef = ref(storage, path);
 
   // Antes de subir, comprobar que es una imagen legible: si no, se guardaba igual
@@ -160,22 +202,28 @@ async function uploadImage(path: string, imageData: string): Promise<string> {
     const result = await uploadString(storageRef, imageData, 'data_url');
     return await getDownloadURL(result.ref);
   } else if (isBlobUrl(imageData)) {
-    const result = await uploadBytes(storageRef, localBlob);
-    return await getDownloadURL(result.ref);
+    return await uploadBlobWithProgress(storageRef, localBlob, onFraction, signal);
   }
 
   return imageData;
 }
 
 /** Subida con reintentos y backoff exponencial + jitter (0.5 s, 1 s). */
-async function uploadImageWithRetry(path: string, imageData: string, attempts = 3): Promise<string> {
+async function uploadImageWithRetry(
+  path: string,
+  imageData: string,
+  attempts = 3,
+  onFraction?: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<string> {
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
-      return await uploadImage(path, imageData);
+      return await uploadImage(path, imageData, onFraction, signal);
     } catch (error) {
-      // Una foto ilegible no mejora reintentando.
-      if (error instanceof UnreadableImageError) throw error;
+      // Una foto ilegible no mejora reintentando, y un guardado abandonado tampoco.
+      if (error instanceof UnreadableImageError || error instanceof SaveCancelledError) throw error;
+      if (signal?.aborted) throw new SaveCancelledError();
       lastError = error;
       console.warn(`[upload] intento ${i + 1}/${attempts} falló para ${path}`, error);
       if (i < attempts - 1) await sleep(500 * 2 ** i + Math.random() * 250);
@@ -192,6 +240,10 @@ export interface UploadContext {
   newUrls: Record<string, string>;
   failures: UploadFailure[];
   tick: () => void;
+  /** Avance (0–1) de la foto que se está subiendo ahora mismo. */
+  partial?: (fraction: number) => void;
+  /** Guardado abandonado por el vigilante: no empezar ni continuar subidas. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -216,11 +268,15 @@ async function resolvePhotoUrl(
     return cached;
   }
 
+  if (ctx.signal?.aborted) throw new SaveCancelledError();
+
   try {
-    const url = await uploadImageWithRetry(buildPath(), source);
+    const url = await uploadImageWithRetry(buildPath(), source, 3, ctx.partial, ctx.signal);
     ctx.newUrls[source] = url;
     return url;
   } catch (error) {
+    // Abandonado: no es una foto fallida, el guardado entero se descarta.
+    if (error instanceof SaveCancelledError) throw error;
     ctx.failures.push({
       pageIndex, slotIndex, sourceUrl: source,
       reason: error instanceof UnreadableImageError ? 'unreadable' : 'upload',
@@ -335,22 +391,31 @@ async function processDesignAssets(
   productString: string,
   folderPath: string,
   knownUrls: Record<string, string>,
-  onProgress?: (progress: number) => void
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal
 ): Promise<ProcessedAssets> {
   const totalUploads = countPendingUploads(designData);
   let completedUploads = 0;
+
+  const report = (fraction: number) => {
+    if (onProgress && totalUploads > 0) {
+      onProgress(Math.min(95, Math.round(((completedUploads + fraction) / totalUploads) * 95)));
+    }
+  };
 
   const ctx: UploadContext = {
     folderPath,
     knownUrls,
     newUrls: {},
     failures: [],
+    signal,
     tick: () => {
       completedUploads++;
-      if (onProgress && totalUploads > 0) {
-        onProgress(Math.min(95, Math.round((completedUploads / totalUploads) * 100)));
-      }
+      report(0);
     },
+    // Cada trozo subido también cuenta como avance (y mantiene vivo al vigilante
+    // mientras de verdad lleguen bytes; una red parada sigue cayendo por tiempo).
+    partial: (fraction) => report(Math.max(0, Math.min(1, fraction))),
   };
 
   if (totalUploads === 0 && onProgress) onProgress(50);
@@ -442,7 +507,7 @@ export async function createDraftOrder(
   const existing = existingSnap?.exists() ? existingSnap.data() : null;
 
   const assets = await processDesignAssets(
-    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress
+    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress, signal
   );
 
   // ── Nunca persistir un hueco donde el usuario tiene una foto ────────────────
@@ -695,7 +760,7 @@ export async function updateOrderDesign(
   }
 
   const assets = await processDesignAssets(
-    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress
+    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress, signal
   );
 
   if (isPaidOrder && paidPageCount > 0 && assets.finalPages.length > 0 && assets.finalPages.length !== paidPageCount) {

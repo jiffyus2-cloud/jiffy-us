@@ -11,7 +11,7 @@ vi.mock('firebase/firestore', () => ({
   setDoc: vi.fn(), deleteDoc: vi.fn(),
 }));
 vi.mock('firebase/storage', () => ({
-  ref: vi.fn(), uploadString: vi.fn(), getDownloadURL: vi.fn(), uploadBytes: vi.fn(),
+  ref: vi.fn(), uploadString: vi.fn(), getDownloadURL: vi.fn(), uploadBytesResumable: vi.fn(),
 }));
 
 import {
@@ -28,6 +28,7 @@ import {
   PageCountChangedError,
   type UploadContext,
 } from './orderService';
+import { SaveCancelledError } from '../app/utils/saveQueue';
 
 describe('countAlbumPhotos', () => {
   it('cuenta solo las fotos reales, no los huecos', () => {
@@ -161,6 +162,32 @@ describe('resolveProductString', () => {
   });
 });
 
+/**
+ * Tarea de subida falsa: emite 50 % y 100 % y termina en el siguiente tick.
+ * `hang: true` la deja a medias hasta que se cancele.
+ */
+let uploadMode: { hang?: boolean } = {};
+const fakeUpload = (r: any, blob: Blob) => {
+  let handlers: { next?: any; error?: any; done?: any } = {};
+  const total = Math.max(1, blob.size);
+  const task: any = {
+    snapshot: { ref: r, bytesTransferred: 0, totalBytes: total },
+    cancel: vi.fn(() => { setTimeout(() => handlers.error?.(new Error('storage/canceled'))); return true; }),
+    on: (_e: string, next: any, error: any, done: any) => {
+      handlers = { next, error, done };
+      setTimeout(() => {
+        next({ bytesTransferred: total / 2, totalBytes: total });
+        if (uploadMode.hang) return;
+        next({ bytesTransferred: total, totalBytes: total });
+        done();
+      });
+    },
+  };
+  lastTask = task;
+  return task;
+};
+let lastTask: any;
+
 describe('buildLoosePhotos (calendario)', () => {
   const makeCtx = (): UploadContext => ({
     folderPath: 'orders/u1/o1',
@@ -174,9 +201,10 @@ describe('buildLoosePhotos (calendario)', () => {
     vi.clearAllMocks();
     const storage = await import('firebase/storage');
     vi.mocked(storage.ref).mockImplementation((_s: any, path?: string) => ({ fullPath: path }) as any);
-    vi.mocked(storage.uploadBytes).mockImplementation(async (r: any) => ({ ref: r }) as any);
+    vi.mocked(storage.uploadBytesResumable).mockImplementation(fakeUpload as any);
     vi.mocked(storage.getDownloadURL).mockImplementation(async (r: any) => `https://storage/${r.fullPath}?token=t`);
     vi.stubGlobal('fetch', vi.fn(async () => ({ blob: async () => new Blob(['x']) })));
+    uploadMode = {};
   });
 
   afterEach(() => {
@@ -211,7 +239,7 @@ describe('buildLoosePhotos (calendario)', () => {
     ctx.knownUrls['blob:http://x/known'] = 'https://storage/x/known?token=k';
     const result = await buildLoosePhotos(['https://storage/x/r?token=r', 'blob:http://x/known'], ctx);
     expect(result).toEqual(['https://storage/x/r?token=r', 'https://storage/x/known?token=k']);
-    expect(storage.uploadBytes).not.toHaveBeenCalled();
+    expect(storage.uploadBytesResumable).not.toHaveBeenCalled();
   });
 
   it('no sube una foto vacía/ilegible: la marca como "unreadable" sin reintentar', async () => {
@@ -220,9 +248,36 @@ describe('buildLoosePhotos (calendario)', () => {
     const ctx = makeCtx();
     const result = await buildLoosePhotos(['blob:http://x/broken'], ctx);
     expect(result).toEqual([]);
-    expect(storage.uploadBytes).not.toHaveBeenCalled();
+    expect(storage.uploadBytesResumable).not.toHaveBeenCalled();
     expect(ctx.failures).toEqual([{ pageIndex: 0, slotIndex: 0, sourceUrl: 'blob:http://x/broken', reason: 'unreadable' }]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('informa el avance de la foto en curso, no solo al terminarla (la barra ya no se queda en 0 %)', async () => {
+    const ctx = makeCtx();
+    const partial = vi.fn();
+    ctx.partial = partial;
+    await buildLoosePhotos(['blob:http://x/a'], ctx);
+    expect(partial).toHaveBeenCalledWith(0.5);
+    expect(partial).toHaveBeenCalledWith(1);
+    expect(ctx.tick).toHaveBeenCalledTimes(1);
+  });
+
+  it('un guardado abandonado cancela la subida en curso y no la cuenta como foto fallida', async () => {
+    uploadMode = { hang: true };
+    const ctx = makeCtx();
+    const controller = new AbortController();
+    ctx.signal = controller.signal;
+    const pending = buildLoosePhotos(['blob:http://x/a', 'blob:http://x/b'], ctx);
+    await vi.waitFor(() => expect(lastTask).toBeTruthy());
+    await new Promise(r => setTimeout(r, 5));
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(SaveCancelledError);
+    expect(lastTask.cancel).toHaveBeenCalled();
+    expect(ctx.failures).toEqual([]);
+    const storage = await import('firebase/storage');
+    // Ni reintenta ni pasa a la siguiente foto.
+    expect(storage.uploadBytesResumable).toHaveBeenCalledTimes(1);
   });
 });
 
