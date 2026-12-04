@@ -11,7 +11,7 @@ vi.mock('firebase/firestore', () => ({
   setDoc: vi.fn(), deleteDoc: vi.fn(),
 }));
 vi.mock('firebase/storage', () => ({
-  ref: vi.fn(), uploadString: vi.fn(), getDownloadURL: vi.fn(), uploadBytesResumable: vi.fn(),
+  ref: vi.fn(), uploadString: vi.fn(), getDownloadURL: vi.fn(), uploadBytesResumable: vi.fn(), getMetadata: vi.fn(),
 }));
 
 import {
@@ -25,6 +25,7 @@ import {
   buildLoosePhotos,
   resolveProductString,
   updateOrderDesign,
+  createDraftOrder,
   PageCountChangedError,
   type UploadContext,
 } from './orderService';
@@ -322,5 +323,88 @@ describe('updateOrderDesign sobre un pedido pagado', () => {
     vi.mocked(firestore.getDoc).mockResolvedValue(paidOrder('saved_draft', 4) as any);
     await updateOrderDesign('paid-1', 'uid-1', design(6));
     expect(firestore.updateDoc).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('guardado por tandas: reutiliza lo ya subido', () => {
+  const makeCtx = (hooks: UploadContext['hooks']): UploadContext => ({
+    folderPath: 'orders/u1/o1', knownUrls: {}, newUrls: {}, failures: [], tick: vi.fn(), hooks,
+  });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const storage = await import('firebase/storage');
+    vi.mocked(storage.ref).mockImplementation((_s: any, path?: string) => ({ fullPath: path }) as any);
+    vi.mocked(storage.uploadBytesResumable).mockImplementation(fakeUpload as any);
+    vi.mocked(storage.getDownloadURL).mockImplementation(async (r: any) => `https://storage/${r.fullPath}?token=t`);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ blob: async () => new Blob(['x']) })));
+    uploadMode = {};
+  });
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('una foto que el registro ya conoce no se vuelve a subir', async () => {
+    const storage = await import('firebase/storage');
+    const lookup = vi.fn(async (_folder: string, src: string) => (src === 'blob:http://x/a' ? 'https://storage/prev/a' : null));
+    const onUploaded = vi.fn();
+    const ctx = makeCtx({ lookup, onUploaded });
+    const result = await buildLoosePhotos(['blob:http://x/a', 'blob:http://x/b'], ctx);
+    expect(result[0]).toBe('https://storage/prev/a');
+    expect(result[1]).toMatch(/^https:\/\/storage\/orders\/u1\/o1\/loose_photos\/photo1_/);
+    expect(storage.uploadBytesResumable).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledWith('orders/u1/o1', 'blob:http://x/a');
+    // Solo se anota lo subido ahora, en la carpeta del pedido.
+    expect(onUploaded).toHaveBeenCalledTimes(1);
+    expect(onUploaded).toHaveBeenCalledWith('orders/u1/o1', 'blob:http://x/b', result[1]);
+    expect(ctx.tick).toHaveBeenCalledTimes(2);
+  });
+
+  it('si el registro falla, se sube igual (nunca rompe el guardado)', async () => {
+    const storage = await import('firebase/storage');
+    const ctx = makeCtx({
+      lookup: async () => { throw new Error('idb'); },
+      onUploaded: () => { throw new Error('idb'); },
+    });
+    const result = await buildLoosePhotos(['blob:http://x/a'], ctx);
+    expect(result[0]).toMatch(/^https:\/\/storage\//);
+    expect(storage.uploadBytesResumable).toHaveBeenCalledTimes(1);
+    expect(ctx.failures).toEqual([]);
+  });
+});
+
+describe('createDraftOrder con id reservado', () => {
+  const design = { customization: {}, photos: [['https://storage/x/a?token=1']] };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.doc).mockImplementation(((_a: any, _b?: any, id?: string) => ({ id: id ?? 'fresh-id' })) as any);
+  });
+
+  it('usa el id reservado si el pedido aún no existe (las reglas responden permission-denied)', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockRejectedValue(Object.assign(new Error('denied'), { code: 'permission-denied' }));
+    const res = await createDraftOrder('u1', design, { type: 'album' }, undefined, undefined, 'album', 'saved_draft', undefined, false, undefined, { reservedOrderId: 'reserved-1' });
+    expect(res.orderId).toBe('reserved-1');
+    expect(firestore.setDoc).toHaveBeenCalledTimes(1);
+    expect(firestore.updateDoc).not.toHaveBeenCalled();
+  });
+
+  it('si el id reservado ya es un pedido, NO lo pisa: crea uno nuevo', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockResolvedValue({ exists: () => true, data: () => ({ status: 'saved_draft' }) } as any);
+    const res = await createDraftOrder('u1', design, { type: 'album' }, undefined, undefined, 'album', 'saved_draft', undefined, false, undefined, { reservedOrderId: 'reserved-1' });
+    expect(res.orderId).toBe('fresh-id');
+    expect(firestore.updateDoc).not.toHaveBeenCalled();
+    expect(firestore.setDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it('si no se puede comprobar (sin red), falla sin escribir', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockRejectedValue(Object.assign(new Error('offline'), { code: 'unavailable' }));
+    await expect(
+      createDraftOrder('u1', design, { type: 'album' }, undefined, undefined, 'album', 'saved_draft', undefined, false, undefined, { reservedOrderId: 'reserved-1' })
+    ).rejects.toThrow('offline');
+    expect(firestore.setDoc).not.toHaveBeenCalled();
   });
 });

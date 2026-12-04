@@ -14,7 +14,8 @@ import { useAuth } from '../../hooks/useAuth';
 import { useCart } from '../context/CartContext';
 import { useStoragePolicy } from '../../hooks/useStoragePolicy';
 import { Album, Calendar, CustomAlbumProduct, BASE_ALBUM, BASE_CALENDAR, BASE_CUSTOM_ALBUM } from '../types/products';
-import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, PageCountChangedError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES } from '../../services/orderService';
+import { lookupUploaded, recordUploaded, purgeExpiredUploads, getReservedOrderId, setReservedOrderId, clearReservedOrderId } from '../utils/uploadLedger';
+import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, PageCountChangedError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES, newOrderId, storageUrlExists, type UploadHooks, type UploadCount } from '../../services/orderService';
 import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
@@ -107,6 +108,15 @@ export default function Creator() {
   const [currentStep, setCurrentStep] = useState<Step>('product');
   const [isSaving, setIsSaving] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  /** «34 de 120 fotos» en el modal de guardado; `null` si no hay fotos que subir. */
+  const [uploadCount, setUploadCount] = useState<UploadCount | null>(null);
+  /** Reintento automático en curso (1, 2…) tras cortarse la conexión; 0 si no. */
+  const [uploadRetry, setUploadRetry] = useState(0);
+  const resetUploadUi = () => { setUploadProgress(0); setUploadCount(null); setUploadRetry(0); };
+  const showUploadProgress = (progress: number, count?: UploadCount) => {
+    setUploadProgress(progress);
+    if (count) setUploadCount(count);
+  };
 
   const savingMessages = [
     'Estamos preparando tu álbum ✨',
@@ -301,17 +311,55 @@ export default function Creator() {
   });
 
   /**
+   * Guardado por tandas: cada foto se anota en cuanto sube (memoria + IndexedDB,
+   * por carpeta del pedido), y el siguiente intento la reutiliza. Las URLs
+   * recordadas de una sesión anterior se comprueban antes contra Storage.
+   */
+  const uploadLedgerHooks: UploadHooks = {
+    lookup: (folderPath, source) => lookupUploaded(folderPath, source, { verify: storageUrlExists }),
+    onUploaded: recordUploaded,
+  };
+
+  /** Cortes de red que merece la pena reintentar solos: lo subido no se repite. */
+  const isRetryableSaveError = (e: unknown) =>
+    e instanceof SaveTimeoutError ||
+    (e instanceof PhotoUploadError && e.failures.length > 0 && e.failures.every(f => f.reason === 'upload'));
+
+  /** Reintentos automáticos de un guardado explícito antes de mostrar el error. */
+  const SAVE_AUTO_RETRIES = 2;
+
+  /**
    * Guarda el borrador. El `designData` se construye DENTRO de la tarea encolada,
    * de modo que siempre refleja el estado más reciente y no una copia congelada.
+   * Si la conexión se corta, reintenta solo (salvo autoguardados) y continúa
+   * desde la última foto subida.
    */
-  const persistDraft = (opts?: {
+  const persistDraft = async (opts?: {
     status?: 'draft' | 'saved_draft';
-    onProgress?: (progress: number) => void;
+    onProgress?: (progress: number, count?: UploadCount) => void;
     overrides?: Parameters<typeof buildDesignData>[0];
     coalescable?: boolean;
     allowShrink?: boolean;
     onStart?: () => void;
-  }): Promise<string | null> =>
+    /** Se llama antes de cada reintento automático (1, 2…). */
+    onRetry?: (attempt: number) => void;
+    /** Por defecto reintentan los guardados explícitos, no los autoguardados. */
+    autoRetry?: boolean;
+  }): Promise<string | null> => {
+    const maxRetries = (opts?.autoRetry ?? !opts?.coalescable) ? SAVE_AUTO_RETRIES : 0;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await persistDraftOnce(opts);
+      } catch (e) {
+        if (attempt >= maxRetries || !isRetryableSaveError(e) || isDefinitelyOffline()) throw e;
+        console.warn(`[Creator] Guardado interrumpido; reintento ${attempt + 1}/${maxRetries}`, e);
+        opts?.onRetry?.(attempt + 1);
+        await new Promise(r => setTimeout(r, 2000 * (attempt + 1)));
+      }
+    }
+  };
+
+  const persistDraftOnce = (opts?: Parameters<typeof persistDraft>[0]): Promise<string | null> =>
     enqueueSave<string | null>(
       async ({ signal, heartbeat }) => {
         const { activeProduct, designData } = buildDesignData(opts?.overrides);
@@ -320,20 +368,34 @@ export default function Creator() {
         // En modo asistencia el pedido sigue siendo del cliente: su uid decide la
         // carpeta de Storage y no se le sobrescribe el nombre/correo con los del admin.
         const assist = adminEditRef.current;
+        const ownerUid = assist?.userId ?? user!.uid;
+        const existingId = activeDraftIdRef.current || resumingOrderId || undefined;
+
+        // Pedido nuevo: se reserva su id (y su carpeta) hasta que exista de verdad,
+        // para que un primer guardado cortado no obligue a subirlo todo otra vez.
+        let reservedOrderId: string | undefined;
+        if (!existingId && !assist) {
+          reservedOrderId = getReservedOrderId(ownerUid) || newOrderId();
+          setReservedOrderId(ownerUid, reservedOrderId);
+        }
+        void purgeExpiredUploads();
+
         const result = await createDraftOrder(
-          assist?.userId ?? user!.uid,
+          ownerUid,
           designData,
           activeProduct,
-          // Cada foto subida cuenta como avance para el vigilante de la cola.
-          (progress) => { heartbeat(); opts?.onProgress?.(progress); },
-          activeDraftIdRef.current || resumingOrderId || undefined,
+          // Cada foto (y cada trozo subido) cuenta como avance para el vigilante.
+          (progress, count) => { heartbeat(); opts?.onProgress?.(progress, count); },
+          existingId,
           designRef.current.selectedProduct || undefined,
           opts?.status ?? 'saved_draft',
           assist ? undefined : currentUserInfo(),
           opts?.allowShrink ?? false,
-          signal
+          signal,
+          { reservedOrderId, hooks: uploadLedgerHooks }
         );
 
+        if (reservedOrderId) clearReservedOrderId(ownerUid);
         updateActiveDraftId(result.orderId);
         if (Object.keys(result.uploadedUrlMap).length > 0) {
           setUploadedUrlMap(prev => ({ ...prev, ...result.uploadedUrlMap }));
@@ -429,7 +491,7 @@ export default function Creator() {
     };
 
     setIsSaving(true);
-    setUploadProgress(0);
+    resetUploadUi();
 
     const attempt = async (allowShrink: boolean): Promise<void> => {
       const { activeProduct, designData } = buildDesignData(overrides);
@@ -448,7 +510,8 @@ export default function Creator() {
       const audit = await auditSavedPhotos(overrides);
       const orderId = await persistDraft({
         status: 'saved_draft',
-        onProgress: (progress) => setUploadProgress(progress),
+        onProgress: showUploadProgress,
+        onRetry: setUploadRetry,
         overrides,
         allowShrink,
       });
@@ -502,13 +565,14 @@ export default function Creator() {
    */
   const handleAdminSaveAndReturn = async (finalData?: { photos?: string[][] | string[] }) => {
     setIsSaving(true);
-    setUploadProgress(0);
+    resetUploadUi();
 
     const attempt = async (allowShrink: boolean) => {
       const audit = await auditSavedPhotos({ photos: finalData?.photos });
       await persistDraft({
         status: 'saved_draft',
-        onProgress: (progress) => setUploadProgress(progress),
+        onProgress: showUploadProgress,
+        onRetry: setUploadRetry,
         overrides: { photos: finalData?.photos },
         allowShrink,
       });
@@ -905,7 +969,7 @@ export default function Creator() {
     }
     let handedOffToRetry = false;
     setIsSavingDraft(true);
-    setUploadProgress(0);
+    resetUploadUi();
     const attempt = (allowShrink: boolean) => {
       if (saveQueueRef.current!.isBusy()) setWaitingPreviousSave(true);
       return enqueueSave(async ({ signal, heartbeat }) => {
@@ -916,8 +980,8 @@ export default function Creator() {
         const ownerUid = adminEditRef.current?.userId ?? user.uid;
         const result = await updateOrderDesign(
           editingPaidOrderId, ownerUid, designData,
-          (progress) => { heartbeat(); setUploadProgress(progress); },
-          allowShrink, signal
+          (progress, count) => { heartbeat(); showUploadProgress(progress, count); },
+          allowShrink, signal, uploadLedgerHooks
         );
         if (Object.keys(result.uploadedUrlMap).length > 0) {
           setUploadedUrlMap(prev => ({ ...prev, ...result.uploadedUrlMap }));
@@ -931,7 +995,7 @@ export default function Creator() {
     const done = () => {
       setWaitingPreviousSave(false);
       setIsSavingDraft(false);
-      setUploadProgress(0);
+      resetUploadUi();
     };
 
     try {
@@ -1051,7 +1115,7 @@ export default function Creator() {
     }
 
     if (!opts?.silentUi) {
-      setUploadProgress(0);
+      resetUploadUi();
       setIsSaving(true);
     }
     try {
@@ -1061,7 +1125,10 @@ export default function Creator() {
         coalescable: true,
         // Con el modal visible la barra debe moverse: antes este guardado no
         // pasaba progreso y se quedaba en 0 % durante toda la subida.
-        onProgress: opts?.silentUi ? undefined : (progress) => setUploadProgress(progress),
+        onProgress: opts?.silentUi ? undefined : showUploadProgress,
+        // Con el modal delante el usuario está esperando: mejor reintentar solo.
+        autoRetry: !opts?.silentUi,
+        onRetry: opts?.silentUi ? undefined : setUploadRetry,
       });
       if (saved) {
         setAutoSaveBanner({ text: 'Borrador guardado automáticamente', tone: 'ok' });
@@ -1493,9 +1560,20 @@ export default function Creator() {
               </div>
               
               <div className="flex justify-between w-full text-xs font-bold text-gray-400 uppercase tracking-widest">
-                <span>{t('creator.uploading')}</span>
+                <span>
+                  {uploadCount && uploadCount.total > 0
+                    ? t('creator.uploadCount', { done: uploadCount.done, total: uploadCount.total })
+                    : t('creator.uploading')}
+                </span>
                 <span>{uploadProgress}%</span>
               </div>
+
+              {uploadRetry > 0 && (
+                <div className="mt-4 flex items-start gap-2 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2.5 text-left">
+                  <RefreshCw className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 animate-spin" />
+                  <p className="text-xs text-blue-800 leading-snug">{t('creator.uploadRetrying')}</p>
+                </div>
+              )}
 
               {/* Safari (iPhone) no informa si la conexión es wifi o datos, así
                   que el aviso se muestra siempre. */}

@@ -1,6 +1,6 @@
 import { db, storage } from '../lib/firebase';
 import { collection, query, where, orderBy, getDocs, doc, getDoc, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
-import { ref, uploadString, getDownloadURL, uploadBytesResumable } from 'firebase/storage';
+import { ref, uploadString, getDownloadURL, uploadBytesResumable, getMetadata } from 'firebase/storage';
 import { isDecodableImageBlob } from '../app/utils/photoHealth';
 import { SaveCancelledError } from '../app/utils/saveQueue';
 
@@ -244,7 +244,21 @@ export interface UploadContext {
   partial?: (fraction: number) => void;
   /** Guardado abandonado por el vigilante: no empezar ni continuar subidas. */
   signal?: AbortSignal;
+  hooks?: UploadHooks;
 }
+
+/**
+ * Registro de subidas por tandas (ver app/utils/uploadLedger): cada foto se
+ * anota en cuanto sube, y un guardado posterior a la MISMA carpeta la reutiliza
+ * en vez de subirla otra vez. Así un guardado cortado no empieza de cero.
+ */
+export interface UploadHooks {
+  lookup?: (folderPath: string, source: string) => Promise<string | null> | string | null;
+  onUploaded?: (folderPath: string, source: string, url: string) => void;
+}
+
+/** Avance detallado: fotos resueltas de las que había que subir. */
+export interface UploadCount { done: number; total: number }
 
 /**
  * Devuelve la URL remota de una imagen, subiéndola si hace falta.
@@ -270,9 +284,23 @@ async function resolvePhotoUrl(
 
   if (ctx.signal?.aborted) throw new SaveCancelledError();
 
+  // Ya subida en un intento anterior que se cortó: se reutiliza. La portada no
+  // entra: su ruta es fija (cover_image) y cada subida nueva invalida la URL anterior.
+  const useLedger = pageIndex >= 0;
+  if (useLedger && ctx.hooks?.lookup) {
+    let prior: string | null = null;
+    try { prior = await ctx.hooks.lookup(ctx.folderPath, source); } catch { prior = null; }
+    if (prior) {
+      ctx.newUrls[source] = prior;
+      ctx.tick();
+      return prior;
+    }
+  }
+
   try {
     const url = await uploadImageWithRetry(buildPath(), source, 3, ctx.partial, ctx.signal);
     ctx.newUrls[source] = url;
+    if (useLedger) try { ctx.hooks?.onUploaded?.(ctx.folderPath, source, url); } catch { /* el registro nunca rompe el guardado */ }
     return url;
   } catch (error) {
     // Abandonado: no es una foto fallida, el guardado entero se descarta.
@@ -391,15 +419,19 @@ async function processDesignAssets(
   productString: string,
   folderPath: string,
   knownUrls: Record<string, string>,
-  onProgress?: (progress: number) => void,
-  signal?: AbortSignal
+  onProgress?: (progress: number, count?: UploadCount) => void,
+  signal?: AbortSignal,
+  hooks?: UploadHooks
 ): Promise<ProcessedAssets> {
   const totalUploads = countPendingUploads(designData);
   let completedUploads = 0;
 
   const report = (fraction: number) => {
     if (onProgress && totalUploads > 0) {
-      onProgress(Math.min(95, Math.round(((completedUploads + fraction) / totalUploads) * 95)));
+      onProgress(
+        Math.min(95, Math.round(((completedUploads + fraction) / totalUploads) * 95)),
+        { done: Math.min(completedUploads, totalUploads), total: totalUploads },
+      );
     }
   };
 
@@ -409,6 +441,7 @@ async function processDesignAssets(
     newUrls: {},
     failures: [],
     signal,
+    hooks,
     tick: () => {
       completedUploads++;
       report(0);
@@ -481,21 +514,65 @@ export function resolveProductString(product: any, productType?: string): string
   return String(productType || product?.type || product?.id || product?.name || '').toLowerCase();
 }
 
+/**
+ * ¿Sigue existiendo en Storage el archivo de esta URL de descarga? Pide solo los
+ * metadatos (no descarga la foto). Ante cualquier duda devuelve `false`, y el
+ * llamante vuelve a subirla.
+ */
+export async function storageUrlExists(url: string): Promise<boolean> {
+  try {
+    await getMetadata(ref(storage, url));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Id nuevo para un pedido, sin escribir nada (se reserva antes del primer guardado). */
+export function newOrderId(): string {
+  return doc(collection(db, 'orders')).id;
+}
+
+/**
+ * ¿Está libre el id reservado? Las reglas niegan leer un pedido que no existe
+ * (o que es de otra persona) con permission-denied: eso es «libre». Si existe y
+ * es nuestro, NO está libre (crearlo pisaría otro álbum). Cualquier otro error
+ * (sin red) se propaga: mejor fallar y reintentar que arriesgarse a pisarlo.
+ */
+async function isOrderIdFree(orderId: string): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'orders', orderId));
+    return !snap.exists();
+  } catch (e: any) {
+    if (e?.code === 'permission-denied') return true;
+    throw e;
+  }
+}
+
 export async function createDraftOrder(
   userId: string,
   designData: any,
   product: any,
-  onProgress?: (progress: number) => void,
+  onProgress?: (progress: number, count?: UploadCount) => void,
   existingOrderId?: string,
   productType?: string,
   status: 'draft' | 'saved_draft' = 'draft',
   userInfo?: { name?: string; email?: string },
   allowShrink = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  extra?: {
+    /** Id reservado para el pedido NUEVO: los reintentos suben a la misma carpeta. */
+    reservedOrderId?: string;
+    hooks?: UploadHooks;
+  }
 ): Promise<SaveResult> {
+  let newId: string | undefined;
+  if (!existingOrderId && extra?.reservedOrderId) {
+    newId = (await isOrderIdFree(extra.reservedOrderId)) ? extra.reservedOrderId : undefined;
+  }
   const orderRef = existingOrderId
     ? doc(db, 'orders', existingOrderId)
-    : doc(collection(db, 'orders'));
+    : newId ? doc(db, 'orders', newId) : doc(collection(db, 'orders'));
   const orderId = existingOrderId || orderRef.id;
   const folderPath = `orders/${userId}/${orderId}`;
 
@@ -507,7 +584,7 @@ export async function createDraftOrder(
   const existing = existingSnap?.exists() ? existingSnap.data() : null;
 
   const assets = await processDesignAssets(
-    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress, signal
+    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress, signal, extra?.hooks
   );
 
   // ── Nunca persistir un hueco donde el usuario tiene una foto ────────────────
@@ -738,9 +815,10 @@ export async function updateOrderDesign(
   orderId: string,
   userId: string,
   designData: any,
-  onProgress?: (progress: number) => void,
+  onProgress?: (progress: number, count?: UploadCount) => void,
   allowShrink = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  hooks?: UploadHooks
 ): Promise<SaveResult> {
   const orderRef = doc(db, 'orders', orderId);
   const folderPath = `orders/${userId}/${orderId}`;
@@ -760,7 +838,7 @@ export async function updateOrderDesign(
   }
 
   const assets = await processDesignAssets(
-    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress, signal
+    designData, productString, folderPath, designData.uploadedUrlMap || {}, onProgress, signal, hooks
   );
 
   if (isPaidOrder && paidPageCount > 0 && assets.finalPages.length > 0 && assets.finalPages.length !== paidPageCount) {
