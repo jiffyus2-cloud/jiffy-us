@@ -23,6 +23,8 @@ import {
   isLegacyOrder,
   createCustomAlbumOrder,
   buildLoosePhotos,
+  buildAlbumPages,
+  runWithConcurrency,
   resolveProductString,
   updateOrderDesign,
   createDraftOrder,
@@ -406,5 +408,113 @@ describe('createDraftOrder con id reservado', () => {
       createDraftOrder('u1', design, { type: 'album' }, undefined, undefined, 'album', 'saved_draft', undefined, false, undefined, { reservedOrderId: 'reserved-1' })
     ).rejects.toThrow('offline');
     expect(firestore.setDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe('runWithConcurrency', () => {
+  it('procesa todo sin pasar del límite de tareas a la vez', async () => {
+    let active = 0, peak = 0;
+    const done: number[] = [];
+    await runWithConcurrency([1, 2, 3, 4, 5, 6, 7], 3, async n => {
+      active++; peak = Math.max(peak, active);
+      await new Promise(r => setTimeout(r, (n % 3) * 3));
+      done.push(n);
+      active--;
+    });
+    expect(peak).toBe(3);
+    expect(done.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('tras un error no empieza más tareas, espera a las que corrían y relanza el error', async () => {
+    const started: number[] = [];
+    let finished = 0;
+    const run = runWithConcurrency([1, 2, 3, 4, 5, 6], 2, async n => {
+      started.push(n);
+      if (n === 1) throw new SaveCancelledError();
+      await new Promise(r => setTimeout(r, 10));
+      finished++;
+    });
+    await expect(run).rejects.toBeInstanceOf(SaveCancelledError);
+    expect(started).toEqual([1, 2]);
+    expect(finished).toBe(1); // la que ya corría terminó antes de rechazar
+  });
+});
+
+describe('buildAlbumPages (subida en paralelo)', () => {
+  let active = 0;
+  let peak = 0;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    active = 0; peak = 0;
+    const storage = await import('firebase/storage');
+    vi.mocked(storage.ref).mockImplementation((_s: any, path?: string) => ({ fullPath: path }) as any);
+    // Cada subida tarda distinto según la foto: terminan en desorden.
+    vi.mocked(storage.uploadBytesResumable).mockImplementation(((r: any, blob: Blob) => {
+      const total = Math.max(1, blob.size);
+      const delay = (String(r.fullPath).length * 7) % 13;
+      return {
+        snapshot: { ref: r },
+        cancel: vi.fn(),
+        on: (_e: string, next: any, _error: any, done: any) => {
+          active++; peak = Math.max(peak, active);
+          setTimeout(() => {
+            next({ bytesTransferred: total, totalBytes: total });
+            active--;
+            done();
+          }, delay);
+        },
+      };
+    }) as any);
+    vi.mocked(storage.getDownloadURL).mockImplementation(async (r: any) => `https://storage/${r.fullPath}?token=t`);
+    vi.stubGlobal('fetch', vi.fn(async (u: string) => ({ blob: async () => new Blob([u.includes('broken') ? '' : 'x']) })));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const makeCtx = (): UploadContext => ({
+    folderPath: 'orders/u1/o1', knownUrls: {}, newUrls: {}, failures: [], tick: vi.fn(),
+  });
+
+  it('sube varias a la vez (máx. 3) y cada foto queda en su página y hueco', async () => {
+    const photos = Array.from({ length: 8 }, (_, i) => [`blob:http://x/p${i}a`, `blob:http://x/p${i}b`]);
+    const ctx = makeCtx();
+    const pages = await buildAlbumPages({ photos }, ctx);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(pages.map(p => p.pageIndex)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    pages.forEach((p, i) => {
+      expect(p.images[0]).toMatch(new RegExp(`/photos/${i}_0_`));
+      expect(p.images[1]).toMatch(new RegExp(`/photos/${i}_1_`));
+      expect(ctx.newUrls[`blob:http://x/p${i}a`]).toBe(p.images[0]);
+    });
+    expect(ctx.tick).toHaveBeenCalledTimes(16);
+  });
+
+  it('la misma foto en dos huecos se sube una sola vez', async () => {
+    const storage = await import('firebase/storage');
+    const ctx = makeCtx();
+    const pages = await buildAlbumPages({ photos: [['blob:http://x/same'], ['blob:http://x/same']] }, ctx);
+    expect(storage.uploadBytesResumable).toHaveBeenCalledTimes(1);
+    expect(pages[0].images[0]).toBe(pages[1].images[0]);
+    expect(ctx.tick).toHaveBeenCalledTimes(2);
+  });
+
+  it('los fallos se listan por página y hueco aunque terminen en desorden', async () => {
+    const ctx = makeCtx();
+    await buildAlbumPages({ photos: [['blob:http://x/ok', 'blob:http://x/broken2'], ['blob:http://x/broken1']] }, ctx);
+    expect(ctx.failures.map(f => [f.pageIndex, f.slotIndex, f.reason])).toEqual([
+      [0, 1, 'unreadable'],
+      [1, 0, 'unreadable'],
+    ]);
+  });
+
+  it('la barra suma el avance de las subidas simultáneas sin pasarse', async () => {
+    const ctx = makeCtx();
+    const seen: number[] = [];
+    ctx.partial = f => seen.push(f);
+    await buildAlbumPages({ photos: [['blob:http://x/a'], ['blob:http://x/b'], ['blob:http://x/c']] }, ctx);
+    expect(Math.max(...seen)).toBeLessThanOrEqual(3);
+    expect(seen.length).toBeGreaterThan(0);
   });
 });
