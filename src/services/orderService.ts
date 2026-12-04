@@ -245,6 +245,12 @@ export interface UploadContext {
   /** Guardado abandonado por el vigilante: no empezar ni continuar subidas. */
   signal?: AbortSignal;
   hooks?: UploadHooks;
+  /** Subidas en curso por foto local: la misma foto en dos huecos no se sube dos veces a la vez. */
+  inFlight?: Map<string, Promise<string | null>>;
+  /** Avance (0–1) de cada subida simultánea; `partial` recibe la suma. */
+  fractions?: Map<object, number>;
+  /** Álbumes: páginas terminadas seguidas desde la primera, y total de páginas. */
+  pages?: (pagesDone: number, pagesTotal: number) => void;
 }
 
 /**
@@ -258,7 +264,13 @@ export interface UploadHooks {
 }
 
 /** Avance detallado: fotos resueltas de las que había que subir. */
-export interface UploadCount { done: number; total: number }
+export interface UploadCount {
+  done: number;
+  total: number;
+  /** Álbumes: páginas terminadas seguidas desde la primera («hasta aquí ya está»). */
+  pagesDone?: number;
+  pagesTotal?: number;
+}
 
 /**
  * Devuelve la URL remota de una imagen, subiéndola si hace falta.
@@ -282,6 +294,35 @@ async function resolvePhotoUrl(
     return cached;
   }
 
+  // La misma foto se está subiendo ahora en otro hueco: esperar a esa subida.
+  // Si falló, se intenta de nuevo aquí (igual que cuando se subían de una en una).
+  const running = ctx.inFlight?.get(source);
+  if (running) {
+    const url = await running;
+    if (url) {
+      ctx.tick();
+      return url;
+    }
+  }
+
+  if (!ctx.inFlight) return resolveAndUpload(source, ctx, buildPath, pageIndex, slotIndex);
+  const attempt = resolveAndUpload(source, ctx, buildPath, pageIndex, slotIndex);
+  const settled = attempt.catch(() => null);
+  ctx.inFlight.set(source, settled);
+  try {
+    return await attempt;
+  } finally {
+    if (ctx.inFlight.get(source) === settled) ctx.inFlight.delete(source);
+  }
+}
+
+async function resolveAndUpload(
+  source: string,
+  ctx: UploadContext,
+  buildPath: () => string,
+  pageIndex: number,
+  slotIndex: number
+): Promise<string | null> {
   if (ctx.signal?.aborted) throw new SaveCancelledError();
 
   // Ya subida en un intento anterior que se cortó: se reutiliza. La portada no
@@ -297,8 +338,20 @@ async function resolvePhotoUrl(
     }
   }
 
+  // Con varias subidas a la vez, la barra recibe la suma de lo que lleva cada una.
+  const token = {};
+  const onFraction = ctx.partial
+    ? (fraction: number) => {
+        if (!ctx.fractions) { ctx.partial!(fraction); return; }
+        ctx.fractions.set(token, fraction);
+        let sum = 0;
+        ctx.fractions.forEach(f => { sum += f; });
+        ctx.partial!(sum);
+      }
+    : undefined;
+
   try {
-    const url = await uploadImageWithRetry(buildPath(), source, 3, ctx.partial, ctx.signal);
+    const url = await uploadImageWithRetry(buildPath(), source, 3, onFraction, ctx.signal);
     ctx.newUrls[source] = url;
     if (useLedger) try { ctx.hooks?.onUploaded?.(ctx.folderPath, source, url); } catch { /* el registro nunca rompe el guardado */ }
     return url;
@@ -311,8 +364,51 @@ async function resolvePhotoUrl(
     });
     return null;
   } finally {
+    // Primero se quita su avance parcial y luego cuenta como terminada: si no, la
+    // barra contaría esta foto dos veces durante un instante.
+    ctx.fractions?.delete(token);
     ctx.tick();
   }
+}
+
+/**
+ * Cuántas fotos se suben a la vez. De una en una, 700 fotos tardaban media hora
+ * o más (cada una espera su ida y vuelta a Storage). En iPhone se queda en 2:
+ * cada subida decodifica la foto para comprobarla, y Safari descarta la pestaña
+ * si se le pide demasiada memoria de golpe.
+ */
+export function uploadConcurrency(): number {
+  if (typeof navigator === 'undefined') return 3;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints ?? 0) > 1);
+  return isIOS ? 2 : 3;
+}
+
+/**
+ * Ejecuta `work` sobre cada elemento con como mucho `limit` a la vez. Si uno
+ * lanza (guardado abandonado), no se empiezan más, se espera a que terminen los
+ * que ya estaban en marcha y se relanza el primer error.
+ */
+export async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  work: (item: T) => Promise<void>
+): Promise<void> {
+  let next = 0;
+  let firstError: unknown;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++];
+      try {
+        await work(item);
+      } catch (e) {
+        if (!failed) { failed = true; firstError = e; }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  if (failed) throw firstError;
 }
 
 const photoPath = (ctx: UploadContext, i: number, j: number) =>
@@ -323,7 +419,7 @@ const photoPath = (ctx: UploadContext, i: number, j: number) =>
  * en `createDraftOrder` y `updateOrderDesign`, y la copia de cada una tenía su propio
  * `catch { photoUrl = null }` silencioso.
  */
-async function buildAlbumPages(designData: any, ctx: UploadContext): Promise<any[]> {
+export async function buildAlbumPages(designData: any, ctx: UploadContext): Promise<any[]> {
   const {
     photos = [],
     pageLayouts = {},
@@ -334,22 +430,49 @@ async function buildAlbumPages(designData: any, ctx: UploadContext): Promise<any
 
   const pages: any[] = [];
 
+  // Primero se arma la lista de huecos (en orden) y luego se suben varios a la
+  // vez; cada resultado vuelve a SU hueco, así que el orden no cambia.
+  const results: (string | null)[][] = [];
+  const jobs: { i: number; j: number; source: string | null }[] = [];
   for (let i = 0; i < photos.length; i++) {
     // Aseguramos que sea un array para evitar el error de .forEach is not a function
     const pagePhotos = Array.isArray(photos[i]) ? photos[i] : [photos[i]];
     const variantSlotCount = (pageLayoutVariants[i] as number) || pagePhotos.length;
     const totalSlots = Math.max(pagePhotos.length, variantSlotCount);
-    const uploadedPhotos: (string | null)[] = [];
-    const pageCrops: any = {};
-
+    results.push(new Array(totalSlots).fill(null));
     for (let j = 0; j < totalSlots; j++) {
-      const source: string | null = (j < pagePhotos.length ? pagePhotos[j] : null) || null;
-      const photoUrl = await resolvePhotoUrl(source, ctx, () => photoPath(ctx, i, j), i, j);
-      if (photoUrl) {
-        pageCrops[j] = photoCrops[`${i}-${j}`] || { x: 50, y: 50, zoom: 1 };
-      }
-      uploadedPhotos.push(photoUrl);
+      jobs.push({ i, j, source: (j < pagePhotos.length ? pagePhotos[j] : null) || null });
     }
+  }
+
+  // Indicador «página X de Y»: X es la última página que tiene listas todas sus
+  // fotos Y todas las anteriores, así que el número solo avanza.
+  const remaining = results.map(r => r.length);
+  let pagesDone = 0;
+  const advancePages = () => {
+    const before = pagesDone;
+    while (pagesDone < remaining.length && remaining[pagesDone] === 0) pagesDone++;
+    if (pagesDone !== before) ctx.pages?.(pagesDone, remaining.length);
+  };
+  ctx.pages?.(0, remaining.length);
+  advancePages();
+
+  ctx.inFlight ??= new Map();
+  ctx.fractions ??= new Map();
+  await runWithConcurrency(jobs, uploadConcurrency(), async ({ i, j, source }) => {
+    results[i][j] = await resolvePhotoUrl(source, ctx, () => photoPath(ctx, i, j), i, j);
+    remaining[i]--;
+    advancePages();
+  });
+  // Terminan en cualquier orden: se listan por página y hueco para el aviso.
+  ctx.failures.sort((a, b) => a.pageIndex - b.pageIndex || a.slotIndex - b.slotIndex);
+
+  for (let i = 0; i < photos.length; i++) {
+    const uploadedPhotos = results[i];
+    const pageCrops: any = {};
+    uploadedPhotos.forEach((photoUrl, j) => {
+      if (photoUrl) pageCrops[j] = photoCrops[`${i}-${j}`] || { x: 50, y: 50, zoom: 1 };
+    });
 
     pages.push({
       pageIndex: i,
@@ -425,14 +548,26 @@ async function processDesignAssets(
 ): Promise<ProcessedAssets> {
   const totalUploads = countPendingUploads(designData);
   let completedUploads = 0;
+  let pagesDone = 0;
+  let pagesTotal = 0;
 
   const report = (fraction: number) => {
     if (onProgress && totalUploads > 0) {
       onProgress(
         Math.min(95, Math.round(((completedUploads + fraction) / totalUploads) * 95)),
-        { done: Math.min(completedUploads, totalUploads), total: totalUploads },
+        {
+          done: Math.min(completedUploads, totalUploads),
+          total: totalUploads,
+          ...(pagesTotal > 0 ? { pagesDone, pagesTotal } : {}),
+        },
       );
     }
+  };
+  /** Suma del avance de las subidas en curso (para no hacer retroceder la barra). */
+  const inProgress = () => {
+    let sum = 0;
+    ctx.fractions?.forEach(f => { sum += f; });
+    return sum;
   };
 
   const ctx: UploadContext = {
@@ -444,11 +579,18 @@ async function processDesignAssets(
     hooks,
     tick: () => {
       completedUploads++;
-      report(0);
+      // Las otras subidas en curso siguen contando: la barra no debe retroceder.
+      report(inProgress());
+    },
+    pages: (done, total) => {
+      pagesDone = done;
+      pagesTotal = total;
+      report(inProgress());
     },
     // Cada trozo subido también cuenta como avance (y mantiene vivo al vigilante
     // mientras de verdad lleguen bytes; una red parada sigue cayendo por tiempo).
-    partial: (fraction) => report(Math.max(0, Math.min(1, fraction))),
+    // Con subidas simultáneas llega la SUMA de lo que lleva cada una (puede pasar de 1).
+    partial: (fraction) => report(Math.max(0, fraction)),
   };
 
   if (totalUploads === 0 && onProgress) onProgress(50);

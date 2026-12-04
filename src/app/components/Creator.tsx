@@ -117,6 +117,11 @@ export default function Creator() {
     setUploadProgress(progress);
     if (count) setUploadCount(count);
   };
+  /** «página 34 de 250 (102 de 734 fotos)» en álbumes; «102 de 734 fotos» en lo demás. */
+  const uploadCountText = (c: UploadCount) =>
+    c.pagesTotal
+      ? t('creator.uploadPageCount', { page: c.pagesDone ?? 0, pages: c.pagesTotal, done: c.done, total: c.total })
+      : t('creator.uploadCount', { done: c.done, total: c.total });
 
   const savingMessages = [
     'Estamos preparando tu álbum ✨',
@@ -1404,7 +1409,7 @@ export default function Creator() {
                     ? (waitingPreviousSave
                         ? t('creator.waitingPreviousSave')
                         : uploadCount && uploadCount.total > 0
-                        ? `${t('common.saving')} ${t('creator.uploadCount', { done: uploadCount.done, total: uploadCount.total })}`
+                        ? `${t('common.saving')} ${uploadCountText(uploadCount)}`
                         : t('common.saving'))
                     : draftSaveSuccess
                     ? (editingPaidOrderId || adminEdit ? t('creator.changesSaved') : t('draft.saved'))
@@ -1571,7 +1576,7 @@ export default function Creator() {
               <div className="flex justify-between w-full text-xs font-bold text-gray-400 uppercase tracking-widest">
                 <span>
                   {uploadCount && uploadCount.total > 0
-                    ? t('creator.uploadCount', { done: uploadCount.done, total: uploadCount.total })
+                    ? uploadCountText(uploadCount)
                     : t('creator.uploading')}
                 </span>
                 <span>{uploadProgress}%</span>
