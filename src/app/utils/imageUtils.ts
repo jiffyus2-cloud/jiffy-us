@@ -18,6 +18,7 @@
  */
 
 import { isRawFile, convertRawToJpeg, RAW_ACCEPT } from './rawImage';
+import { isVideoFile, extractFirstVideoFrame } from './videoFrame';
 
 /** Cola global: solo una conversión (HEIC o RAW) viva a la vez, sin importar cómo agrupe el llamante. */
 let conversionQueue: Promise<unknown> = Promise.resolve();
@@ -47,12 +48,24 @@ export const PHOTO_EXT_ACCEPT = `.heic,.heif,.jpg,.jpeg,.png,.webp,.gif,${RAW_AC
 
 /**
  * Deja la foto en un formato que el navegador (y el PDF) sabe mostrar:
- * HEIC/HEIF → JPEG, RAW de cámara → JPEG; el resto pasa igual.
+ * HEIC/HEIF → JPEG, RAW de cámara → JPEG, video (.MOV de iPhone) → JPEG de
+ * su primer fotograma; el resto pasa igual.
  * Si una conversión falla se devuelve el original: el editor lo mostrará como
  * "No se cargó" y el guardado se negará a subirlo (orderService), así que
  * nunca llega roto al servidor.
  */
 export async function convertPhotoFile(file: File): Promise<File> {
+  if (isVideoFile(file)) {
+    return enqueueConversion(async () => {
+      try {
+        return await extractFirstVideoFrame(file, MAX_DIM);
+      } catch (err) {
+        console.error(`[VIDEO] No se pudo sacar el primer fotograma de ${file.name}; no se subirá:`, err);
+        return file;
+      }
+    });
+  }
+
   if (isRawFile(file)) {
     return enqueueConversion(async () => {
       try {
