@@ -886,6 +886,7 @@ export default function Creator() {
     // `finally`: el spinner lo apaga el propio reintento.
     let handedOffToRetry = false;
     setIsSavingDraft(true);
+    resetUploadUi();
     try {
       // El tope de borradores solo aplica al crear uno nuevo; al actualizar (y en
       // modo asistencia siempre se actualiza el del cliente) no hay que consultarlo.
@@ -907,6 +908,10 @@ export default function Creator() {
           status: 'saved_draft',
           allowShrink,
           onStart: () => setWaitingPreviousSave(false),
+          // Un borrador con cientos de fotos nuevas tarda minutos: sin avance el
+          // botón parecía congelado en «Guardando…».
+          onProgress: showUploadProgress,
+          onRetry: setUploadRetry,
         });
         if (audit.refs.length > 0) setBrokenPhotosWarning({ ...audit, context: 'saved' });
 
@@ -1396,7 +1401,11 @@ export default function Creator() {
                 )}
                 <span className="hidden sm:inline">
                   {isSavingDraft
-                    ? (waitingPreviousSave ? t('creator.waitingPreviousSave') : t('common.saving'))
+                    ? (waitingPreviousSave
+                        ? t('creator.waitingPreviousSave')
+                        : uploadCount && uploadCount.total > 0
+                        ? `${t('common.saving')} ${t('creator.uploadCount', { done: uploadCount.done, total: uploadCount.total })}`
+                        : t('common.saving'))
                     : draftSaveSuccess
                     ? (editingPaidOrderId || adminEdit ? t('creator.changesSaved') : t('draft.saved'))
                     : (editingPaidOrderId || adminEdit ? t('creator.saveChanges') : t('draft.saveDraft'))}
