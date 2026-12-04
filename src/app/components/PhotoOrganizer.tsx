@@ -1291,8 +1291,10 @@ export default function PhotoOrganizer({
     onFiles: files => handleSpecificFileSelection(pageIndex, files[0], photoIndex),
   });
 
-  const handleSpecificFileSelection = async (pageIndex: number, file: File, targetPhotoIndex?: number) => {
+  const handleSpecificFileSelection = async (pageIndex: number, original: File, targetPhotoIndex?: number) => {
     setIsValidating(true);
+    // Igual que en la carga masiva: HEIC/RAW → JPEG y video (.MOV) → su primer fotograma.
+    const file = await convertPhotoFile(original);
     const result = await checkImageDimensions(file);
     if (result.isLowRes) {
       pendingLowResRef.current.set(getFileKey(file), { width: result.width, height: result.height });
