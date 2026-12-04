@@ -249,6 +249,8 @@ export interface UploadContext {
   inFlight?: Map<string, Promise<string | null>>;
   /** Avance (0–1) de cada subida simultánea; `partial` recibe la suma. */
   fractions?: Map<object, number>;
+  /** Álbumes: páginas terminadas seguidas desde la primera, y total de páginas. */
+  pages?: (pagesDone: number, pagesTotal: number) => void;
 }
 
 /**
@@ -262,7 +264,13 @@ export interface UploadHooks {
 }
 
 /** Avance detallado: fotos resueltas de las que había que subir. */
-export interface UploadCount { done: number; total: number }
+export interface UploadCount {
+  done: number;
+  total: number;
+  /** Álbumes: páginas terminadas seguidas desde la primera («hasta aquí ya está»). */
+  pagesDone?: number;
+  pagesTotal?: number;
+}
 
 /**
  * Devuelve la URL remota de una imagen, subiéndola si hace falta.
@@ -437,10 +445,24 @@ export async function buildAlbumPages(designData: any, ctx: UploadContext): Prom
     }
   }
 
+  // Indicador «página X de Y»: X es la última página que tiene listas todas sus
+  // fotos Y todas las anteriores, así que el número solo avanza.
+  const remaining = results.map(r => r.length);
+  let pagesDone = 0;
+  const advancePages = () => {
+    const before = pagesDone;
+    while (pagesDone < remaining.length && remaining[pagesDone] === 0) pagesDone++;
+    if (pagesDone !== before) ctx.pages?.(pagesDone, remaining.length);
+  };
+  ctx.pages?.(0, remaining.length);
+  advancePages();
+
   ctx.inFlight ??= new Map();
   ctx.fractions ??= new Map();
   await runWithConcurrency(jobs, uploadConcurrency(), async ({ i, j, source }) => {
     results[i][j] = await resolvePhotoUrl(source, ctx, () => photoPath(ctx, i, j), i, j);
+    remaining[i]--;
+    advancePages();
   });
   // Terminan en cualquier orden: se listan por página y hueco para el aviso.
   ctx.failures.sort((a, b) => a.pageIndex - b.pageIndex || a.slotIndex - b.slotIndex);
@@ -526,14 +548,26 @@ async function processDesignAssets(
 ): Promise<ProcessedAssets> {
   const totalUploads = countPendingUploads(designData);
   let completedUploads = 0;
+  let pagesDone = 0;
+  let pagesTotal = 0;
 
   const report = (fraction: number) => {
     if (onProgress && totalUploads > 0) {
       onProgress(
         Math.min(95, Math.round(((completedUploads + fraction) / totalUploads) * 95)),
-        { done: Math.min(completedUploads, totalUploads), total: totalUploads },
+        {
+          done: Math.min(completedUploads, totalUploads),
+          total: totalUploads,
+          ...(pagesTotal > 0 ? { pagesDone, pagesTotal } : {}),
+        },
       );
     }
+  };
+  /** Suma del avance de las subidas en curso (para no hacer retroceder la barra). */
+  const inProgress = () => {
+    let sum = 0;
+    ctx.fractions?.forEach(f => { sum += f; });
+    return sum;
   };
 
   const ctx: UploadContext = {
@@ -546,9 +580,12 @@ async function processDesignAssets(
     tick: () => {
       completedUploads++;
       // Las otras subidas en curso siguen contando: la barra no debe retroceder.
-      let inProgress = 0;
-      ctx.fractions?.forEach(f => { inProgress += f; });
-      report(inProgress);
+      report(inProgress());
+    },
+    pages: (done, total) => {
+      pagesDone = done;
+      pagesTotal = total;
+      report(inProgress());
     },
     // Cada trozo subido también cuenta como avance (y mantiene vivo al vigilante
     // mientras de verdad lleguen bytes; una red parada sigue cayendo por tiempo).

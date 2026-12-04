@@ -518,3 +518,42 @@ describe('buildAlbumPages (subida en paralelo)', () => {
     expect(seen.length).toBeGreaterThan(0);
   });
 });
+
+describe('buildAlbumPages: indicador «página X de Y»', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const storage = await import('firebase/storage');
+    vi.mocked(storage.ref).mockImplementation((_s: any, path?: string) => ({ fullPath: path }) as any);
+    vi.mocked(storage.uploadBytesResumable).mockImplementation(((r: any) => ({
+      snapshot: { ref: r },
+      cancel: vi.fn(),
+      on: (_e: string, next: any, _error: any, done: any) => {
+        // La primera página tarda más que las siguientes: terminan en desorden.
+        const delay = String(r.fullPath).includes('/photos/0_') ? 25 : 2;
+        setTimeout(() => { next({ bytesTransferred: 1, totalBytes: 1 }); done(); }, delay);
+      },
+    })) as any);
+    vi.mocked(storage.getDownloadURL).mockImplementation(async (r: any) => `https://storage/${r.fullPath}?token=t`);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ blob: async () => new Blob(['x']) })));
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('solo avanza, y no cuenta una página hasta que ella y las anteriores están listas', async () => {
+    const seen: [number, number][] = [];
+    const ctx: UploadContext = {
+      folderPath: 'orders/u1/o1', knownUrls: {}, newUrls: {}, failures: [], tick: vi.fn(),
+      pages: (done, total) => seen.push([done, total]),
+    };
+    // Página 0 lenta; páginas 1 y 2 rápidas; la 3 ya estaba subida (URL remota).
+    await buildAlbumPages({
+      photos: [['blob:http://x/a'], ['blob:http://x/b'], ['blob:http://x/c'], ['https://storage/ya?token=1']],
+    }, ctx);
+    expect(seen[0]).toEqual([0, 4]);
+    expect(seen.at(-1)).toEqual([4, 4]);
+    const counts = seen.map(([d]) => d);
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+    // Mientras la página 0 no termina, el indicador se queda en 0 aunque 1–3 estén listas.
+    expect(counts.filter(d => d > 0 && d < 4)).toEqual([]);
+  });
+});
