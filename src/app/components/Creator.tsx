@@ -6,7 +6,6 @@ import AlbumCustomization, { CustomizationOptions } from './AlbumCustomization';
 import PhotoOrganizer from './PhotoOrganizer';
 import CalendarCustomization, { CalendarCustomizationOptions } from './CalendarCustomization';
 import CalendarOrganizer from './CalendarOrganizer';
-import ProductDetailsModal from './ProductDetailsModal';
 import DraftPromptModal from './DraftPromptModal';
 import CustomAlbumInfo, { CustomAlbumSize } from './CustomAlbumInfo';
 import { useLanguage } from '../context/LanguageContext';
@@ -179,14 +178,13 @@ export default function Creator() {
   /** URLs señaladas en el editor para que el usuario las reemplace una a una. */
   const [failedUploadUrls, setFailedUploadUrls] = useState<string[]>([]);
 
-  const [previewProduct, setPreviewProduct] = useState<ProductType | null>(null);
   const [selectedCustomAlbum, setSelectedCustomAlbum] = useState<CustomAlbumProduct | null>(null);
   const [isSubmittingCustomAlbum, setIsSubmittingCustomAlbum] = useState(false);
 
   // EFECTO PARA LLEVAR EL SCROLL SIEMPRE ARRIBA AL CAMBIAR DE PASO
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [currentStep, previewProduct]);
+  }, [currentStep]);
 
   useEffect(() => {
     if (currentStep === 'customization' && user && !adminEditRef.current) {
@@ -1289,7 +1287,7 @@ export default function Creator() {
 
   const renderProductSelection = () => (
     <ProductSelection
-      onSelectProduct={(product) => product === 'custom-album' ? handleSelectProduct(product) : setPreviewProduct(product)}
+      onSelectProduct={handleSelectProduct}
     />
   );
 
@@ -1600,18 +1598,6 @@ export default function Creator() {
           </div>
         </div>
       )}
-
-      <ProductDetailsModal
-        isOpen={previewProduct !== null}
-        onClose={() => setPreviewProduct(null)}
-        productType={previewProduct || 'album'}
-        onConfirm={() => {
-          if (previewProduct) {
-            handleSelectProduct(previewProduct);
-          }
-          setPreviewProduct(null);
-        }}
-      />
 
       <DraftPromptModal
         isOpen={showDraftPrompt}
