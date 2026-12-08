@@ -53,8 +53,8 @@ describe('capacidad según la forma del marco', () => {
 
   it('getSlotAspect usa la proporción real de la página', () => {
     expect(getSlotAspect({ x: 0, y: 0, w: 100, h: 100 }, 'Cuadrado 20x20 cm')).toBe(1);
-    expect(getSlotAspect({ x: 0, y: 0, w: 100, h: 100 }, 'Horizontal 28x21 cm')).toBeCloseTo(4 / 3);
-    expect(getSlotAspect({ x: 0, y: 17.23, w: 100, h: 65.54 }, 'Horizontal 28x21 cm')).toBeCloseTo(2.03, 2);
+    expect(getSlotAspect({ x: 0, y: 0, w: 100, h: 100 }, 'Horizontal 28x21 cm')).toBeCloseTo(27 / 20);
+    expect(getSlotAspect({ x: 0, y: 17.23, w: 100, h: 65.54 }, 'Horizontal 28x21 cm')).toBeCloseTo(2.06, 2);
   });
 });
 

@@ -19,15 +19,11 @@ import ImageCropper from './ImageCropper';
 import { getEffectiveFontSize } from '../utils/textOverflowUtils';
 import { StyledTextRuns } from './StyledTextEditor';
 import { cn } from './ui/utils';
-import { getAlbumFormat } from '../utils/pageLayouts';
+import { getPageAspectRatioCss } from '../utils/pageLayouts';
 import type { AlbumPageSlot, PhotoCrop } from '../utils/albumPageData';
 import { DEFAULT_CROP } from '../utils/albumPageData';
 
-/** Proporción de la página, lista para `style.aspectRatio`. */
-export function getPageAspectRatioCss(size?: string | null): string {
-  const format = getAlbumFormat(size);
-  return format === 'horizontal' ? '4/3' : format === 'vertical' ? '3/4' : '1/1';
-}
+export { getPageAspectRatioCss };
 
 /**
  * Texto de un marco sin foto.

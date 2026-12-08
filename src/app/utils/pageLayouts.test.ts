@@ -7,6 +7,8 @@ import {
   getPageSlots,
   getPageVariants,
   getSelectedVariantId,
+  getInnerPageSizeCm,
+  getPageAspectRatioCss,
   type SlotRect,
 } from './pageLayouts';
 
@@ -15,11 +17,36 @@ const SQUARE_30 = 'Cuadrado 30x30 cm';
 const HORIZONTAL = 'Horizontal 21x28 cm';
 const VERTICAL = 'Vertical 28x21 cm';
 
-/** Proporción real del slot impreso: los % son de ejes distintos. */
+/**
+ * Proporción del slot en el pliego de Canva del que salen los %: los
+ * rectangulares se diseñaron a 4:3 / 3:4. La página impresa (20x27 / 27x20)
+ * es un 1,25 % más alargada, y las fotos se recortan a su marco real.
+ */
+const PLIEGO_RATIO = { square: 1, horizontal: 4 / 3, vertical: 3 / 4 } as const;
 const slotRatio = (s: SlotRect, size: string) =>
-  (s.w / s.h) * PAGE_ASPECT_RATIO[getAlbumFormat(size)];
+  (s.w / s.h) * PLIEGO_RATIO[getAlbumFormat(size)];
 
 const near = (a: number, b: number, tol = 0.01) => Math.abs(a - b) <= tol;
+
+describe('medida de las páginas internas', () => {
+  it('va 1 cm más pequeña que el álbum en cada lado', () => {
+    expect(getInnerPageSizeCm(SQUARE_20)).toEqual({ wCm: 19, hCm: 19 });
+    expect(getInnerPageSizeCm(SQUARE_30)).toEqual({ wCm: 29, hCm: 29 });
+    expect(getInnerPageSizeCm(VERTICAL)).toEqual({ wCm: 20, hCm: 27 });
+    expect(getInnerPageSizeCm(HORIZONTAL)).toEqual({ wCm: 27, hCm: 20 });
+    // Pedidos antiguos sin tamaño: el 20x20 por defecto.
+    expect(getInnerPageSizeCm(undefined)).toEqual({ wCm: 19, hCm: 19 });
+  });
+
+  it('el editor dibuja la página con la misma proporción que se imprime', () => {
+    expect(PAGE_ASPECT_RATIO.square).toBe(1);
+    expect(PAGE_ASPECT_RATIO.vertical).toBeCloseTo(20 / 27);
+    expect(PAGE_ASPECT_RATIO.horizontal).toBeCloseTo(27 / 20);
+    expect(getPageAspectRatioCss(VERTICAL)).toBe('20 / 27');
+    expect(getPageAspectRatioCss(HORIZONTAL)).toBe('27 / 20');
+    expect(getPageAspectRatioCss(SQUARE_30)).toBe('29 / 29');
+  });
+});
 
 describe('getAlbumFormat', () => {
   it('reconoce los cuatro tamaños del catálogo', () => {
