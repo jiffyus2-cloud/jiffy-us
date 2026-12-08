@@ -9,13 +9,14 @@ import { saveAs } from 'file-saver';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { Header } from './navigation/Header';
-import { AlertCircle, Lock, LogOut, Download, Eye, Search, Loader2, Trash2, Settings as SettingsIcon, ShoppingBag, Tag, Save, Plus, Star, ChevronRight, Package, Zap, Users, FileText, Images, Sparkles, Ticket, Pencil, X, CalendarDays, HardDrive, Mail, Undo2 } from 'lucide-react';
+import { AlertCircle, Lock, LogOut, Download, Eye, Search, Loader2, Trash2, Settings as SettingsIcon, ShoppingBag, Tag, Save, Plus, Star, ChevronRight, Package, Zap, Users, FileText, Images, Sparkles, Ticket, Pencil, X, CalendarDays, HardDrive, Mail, Undo2, Bug } from 'lucide-react';
 import ConnectionsSection from './ConnectionsSection';
 import SystemImagesSection from './SystemImagesSection';
 import SystemTextsSection from './SystemTextsSection';
 import DiscountCodesSection from './DiscountCodesSection';
 import UsersSection from './UsersSection';
 import StorageManagementSection from './StorageManagementSection';
+import DebugSection from './DebugSection';
 import EmailCampaignsSection from './EmailCampaignsSection';
 import OrderEmailAutomationsSection from './OrderEmailAutomationsSection';
 import { notifyOrderStatusChange } from '../../services/massEmailApi';
@@ -43,6 +44,7 @@ import {
 } from '../utils/pdfCapture';
 import { collectOrderPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, getOrderPhotoKind } from '../utils/photoHealth';
 import { getAlbumPageSlots, getPageImages } from '../utils/albumPageData';
+import { getInnerPageSizeCm } from '../utils/pageLayouts';
 import { getSpineWidthCm, SPINE_FONT_CM, SPINE_TEXT_TOP_CM, SPINE_FONT_FAMILY, SPINE_FONT_WEIGHT } from '../utils/albumSpine';
 import { loadCoverFonts } from '../utils/coverFonts';
 import { AlbumPageSlots } from './AlbumPageRender';
@@ -444,7 +446,7 @@ const OwnerDashboard: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'orders' | 'custom-albums' | 'settings' | 'discounts' | 'images' | 'texts' | 'users' | 'connections' | 'storage' | 'emails'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'custom-albums' | 'settings' | 'discounts' | 'images' | 'texts' | 'users' | 'connections' | 'storage' | 'emails' | 'debug'>('orders');
   const [emailsView, setEmailsView] = useState<'campaigns' | 'automatic'>('campaigns');
 
   const [orders, setOrders] = useState<Order[]>([]);
@@ -1008,9 +1010,13 @@ const OwnerDashboard: React.FC = () => {
 
   const generateInnerPagesPDF = async (order: Order, onProgress: (p: number) => void, job: PdfJob): Promise<Blob> => {
     await assertOrderPhotosLoad(order, job, 'inner');
-    const { wCm, hCm, pxWidth, pxHeight } = getDimensions(order);
     const pages = order.pages || [];
     const size = order.customization?.size || '';
+    // El interior va 1 cm más pequeño que el álbum en cada lado (19x19, 29x29,
+    // 20x27, 27x20): no se usa getDimensions, que es la medida de la carátula.
+    const { wCm, hCm } = getInnerPageSizeCm(size);
+    const pxWidth = Math.round((wCm / 2.54) * 300);
+    const pxHeight = Math.round((hCm / 2.54) * 300);
 
     const pdf = new jsPDF({ orientation: wCm > hCm ? 'landscape' : 'portrait', unit: 'cm', format: [wCm, hCm] });
 
@@ -1460,6 +1466,7 @@ const OwnerDashboard: React.FC = () => {
           <button onClick={() => setActiveTab('emails')} className={`px-6 py-3 font-bold text-sm rounded-t-xl transition-all flex items-center gap-2 ${activeTab === 'emails' ? 'bg-white border-t border-l border-r border-gray-200 text-black translate-y-px' : 'text-gray-500 hover:text-black hover:bg-gray-100'}`}><Mail className="w-4 h-4" /> Correos</button>
           <button onClick={() => setActiveTab('connections')} className={`px-6 py-3 font-bold text-sm rounded-t-xl transition-all flex items-center gap-2 ${activeTab === 'connections' ? 'bg-white border-t border-l border-r border-gray-200 text-black translate-y-px' : 'text-gray-500 hover:text-black hover:bg-gray-100'}`}><Zap className="w-4 h-4" /> Conexiones</button>
           <button onClick={() => setActiveTab('storage')} className={`px-6 py-3 font-bold text-sm rounded-t-xl transition-all flex items-center gap-2 ${activeTab === 'storage' ? 'bg-white border-t border-l border-r border-gray-200 text-black translate-y-px' : 'text-gray-500 hover:text-black hover:bg-gray-100'}`}><HardDrive className="w-4 h-4" /> Gestión de Almacenamiento</button>
+          <button onClick={() => setActiveTab('debug')} className={`px-6 py-3 font-bold text-sm rounded-t-xl transition-all flex items-center gap-2 ${activeTab === 'debug' ? 'bg-white border-t border-l border-r border-gray-200 text-black translate-y-px' : 'text-gray-500 hover:text-black hover:bg-gray-100'}`}><Bug className="w-4 h-4" /> Debug</button>
         </div>
 
         {activeTab === 'orders' && (() => {
@@ -2328,6 +2335,8 @@ const OwnerDashboard: React.FC = () => {
         {activeTab === 'storage' && (
           <StorageManagementSection adminEmail={currentUserEmail} />
         )}
+
+        {activeTab === 'debug' && <DebugSection />}
 
         {activeTab === 'connections' && (
           <ConnectionsSection />

@@ -66,11 +66,25 @@ export interface PageVariant {
   slots: SlotRect[];
 }
 
-/** Proporción ancho/alto de la página de cada formato. */
+/**
+ * Medida final de las páginas internas, en cm (ancho × alto).
+ *
+ * Diciembre de 2026: el taller pidió las páginas internas 1 cm más pequeñas
+ * que el álbum en cada lado. Hasta entonces el PDF del interior salía con la
+ * medida de la carátula (20x20, 30x30, 21x28 y 28x21).
+ */
+export const INNER_PAGE_SIZE_CM = {
+  square20: { wCm: 19, hCm: 19 },
+  square30: { wCm: 29, hCm: 29 },
+  horizontal: { wCm: 27, hCm: 20 },
+  vertical: { wCm: 20, hCm: 27 },
+} as const;
+
+/** Proporción ancho/alto de la página de cada formato (sale de la medida del interior). */
 export const PAGE_ASPECT_RATIO: Record<AlbumFormat, number> = {
   square: 1,
-  horizontal: 4 / 3,
-  vertical: 3 / 4,
+  horizontal: INNER_PAGE_SIZE_CM.horizontal.wCm / INNER_PAGE_SIZE_CM.horizontal.hCm,
+  vertical: INNER_PAGE_SIZE_CM.vertical.wCm / INNER_PAGE_SIZE_CM.vertical.hCm,
 };
 
 /**
@@ -310,6 +324,21 @@ export function getAlbumFormat(size?: string | null): AlbumFormat {
 
 export function getPageAspectRatio(size?: string | null): number {
   return PAGE_ASPECT_RATIO[getAlbumFormat(size)];
+}
+
+/** Proporción de la página lista para `style.aspectRatio` ("27 / 20", "1 / 1"…). */
+export function getPageAspectRatioCss(size?: string | null): string {
+  const { wCm, hCm } = getInnerPageSizeCm(size);
+  return `${wCm} / ${hCm}`;
+}
+
+/** Medida en cm con la que se imprime cada página interna del álbum. */
+export function getInnerPageSizeCm(size?: string | null): { wCm: number; hCm: number } {
+  const format = getAlbumFormat(size);
+  if (format === 'square') {
+    return (size || '').includes('30x30') ? INNER_PAGE_SIZE_CM.square30 : INNER_PAGE_SIZE_CM.square20;
+  }
+  return INNER_PAGE_SIZE_CM[format];
 }
 
 /**

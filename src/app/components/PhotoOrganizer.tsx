@@ -72,6 +72,7 @@ import {
   getPageSlots,
   getPageVariants,
   getSelectedVariantId,
+  getPageAspectRatioCss,
   type PageVariantId,
 } from '../utils/pageLayouts';
 import { getAlbumPageSlots, getPageSlotCount } from '../utils/albumPageData';
@@ -2574,7 +2575,7 @@ export default function PhotoOrganizer({
                             >
                               <span
                                 className="relative block bg-white border border-gray-200"
-                                style={{ width: '3.25rem', aspectRatio: isHorizontal ? '4/3' : isVertical ? '3/4' : '1/1' }}
+                                style={{ width: '3.25rem', aspectRatio: getPageAspectRatioCss(sizeStr) }}
                               >
                                 {/* Borde blanco: las calles del pliego son de ~1 %,
                                     que a este tamaño no llega a medio píxel, y los
@@ -2641,7 +2642,7 @@ export default function PhotoOrganizer({
             >
               <div
                 className={`w-full rounded-lg border-2 overflow-hidden bg-gray-50 transition-all ${isSource ? 'border-gray-200' : 'border-gray-200 group-hover:border-black'}`}
-                style={{ aspectRatio: isHorizontal ? '4/3' : isVertical ? '3/4' : '1/1' }}
+                style={{ aspectRatio: getPageAspectRatioCss(sizeStr) }}
               >
                 <div className="relative w-full h-full">
                   {slots.map((hasPhoto, slotIdx) => {
