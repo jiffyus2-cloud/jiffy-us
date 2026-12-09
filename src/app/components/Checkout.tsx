@@ -40,6 +40,17 @@ export default function Checkout() {
   const config = useStoreConfig();
 
   const [isProcessing, setIsProcessing] = useState(false);
+
+  // Al volver desde Stripe con «Atrás», el navegador restaura esta página
+  // desde su caché (bfcache) tal como quedó: con el botón en «Procesando
+  // pedido...» y bloqueado para siempre. Se libera para poder pagar de nuevo.
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setIsProcessing(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
   // Código de descuento: lo valida el backend, aquí solo se guarda la respuesta.
   const [codeInput, setCodeInput] = useState('');
   const [appliedCode, setAppliedCode] = useState<AppliedDiscount | null>(null);
