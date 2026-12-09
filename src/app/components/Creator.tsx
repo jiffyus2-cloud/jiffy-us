@@ -98,7 +98,7 @@ const detectProductType = (order: any): ProductType => {
 
 export default function Creator() {
   const { t } = useLanguage();
-  const { user, userData } = useAuth();
+  const { user, userData, isLoading: authLoading } = useAuth();
   const { addItem: addToCart } = useCart();
   // Tope de borradores simultáneos: lo fija el dueño en settings/storage_policy.
   const storagePolicy = useStoragePolicy();
@@ -205,13 +205,24 @@ export default function Creator() {
       if (location.state?.adminEditOrder) return;
       // Ya viene a retomar un borrador concreto: preguntarle cuál quiere sobra.
       if (location.state?.resumeSavedDraft) return;
+      // Viene de la descripción de un producto a crear ESE producto: solo se le
+      // ofrecen los borradores de ese producto. El Álbum Personalizado no tiene
+      // borradores que retomar.
+      const startProduct = location.state?.startProduct as ProductType | undefined;
+      if (startProduct === 'custom-album') return;
       try {
-        const drafts = await getUserSavedDrafts(user.uid);
+        const allDrafts = await getUserSavedDrafts(user.uid);
+        const drafts = startProduct
+          ? allDrafts.filter(d => detectProductType(d) === startProduct)
+          : allDrafts;
         // La consulta es asíncrona y compite con la restauración del diseño: si
         // mientras tanto ya se cargó uno (o ya tiene id), el aviso aparecería ENCIMA
         // y cerrarlo dejaba el diseño cargado sin su id → el siguiente guardado
         // creaba un pedido nuevo y el borrador original quedaba huérfano tras pagar.
-        if (designRef.current.selectedProduct || activeDraftIdRef.current) return;
+        // La excepción es el editor recién abierto por `startProduct`: está vacío,
+        // así que ofrecer retomar un borrador encima no pierde nada.
+        if (activeDraftIdRef.current) return;
+        if (designRef.current.selectedProduct && !freshStartRef.current) return;
         if (drafts.length > 0) {
           setSavedDrafts(drafts);
           setShowDraftPrompt(true);
@@ -703,6 +714,7 @@ export default function Creator() {
   };
 
   const restoreDesignToState = (designData: any, product: any, productType: ProductType) => {
+    freshStartRef.current = false;
     setSelectedProduct(productType);
     setCurrentStep('customization');
     // El borrador de invitado (IndexedDB) viaja con las equivalencias blob: → Storage
@@ -741,6 +753,19 @@ export default function Creator() {
       setCalendarPhotos(designData.photos || []);
       setCalendarPhotoCrops(designData.photoCrops || {});
     }
+  };
+
+  // `startProduct` se aplica UNA vez: sigue en location.state, y si el usuario
+  // vuelve a "Elige tu producto" (selectedProduct = null) el efecto de abajo lo
+  // reaplicaría y no podría salir del producto preseleccionado.
+  const startProductConsumedRef = useRef(false);
+  // El editor lo abrió `startProduct` y aún no se ha restaurado ningún diseño.
+  const freshStartRef = useRef(false);
+  const applyStartProduct = (product: ProductType) => {
+    if (startProductConsumedRef.current) return;
+    startProductConsumedRef.current = true;
+    freshStartRef.current = true;
+    handleSelectProduct(product);
   };
 
   useEffect(() => {
@@ -860,19 +885,21 @@ export default function Creator() {
             restoreDesignToState(draft.designData, draft.product, draft.productType);
             await clearDraftFromDB(); 
           } else if (state?.startProduct) {
-            handleSelectProduct(state.startProduct);
+            applyStartProduct(state.startProduct);
           }
         } catch (e) {
           console.error("Error al cargar el borrador de IndexedDB", e);
         }
       }
-      else if (state?.startProduct && !selectedProduct) {
-        handleSelectProduct(state.startProduct);
+      // Sin sesión, esperar a que Firebase la resuelva: al recargar /create, `user`
+      // es null un instante y mandaría al login a quien sí había iniciado sesión.
+      else if (state?.startProduct && !selectedProduct && !authLoading) {
+        applyStartProduct(state.startProduct);
       }
     };
 
     restoreState();
-  }, [location.state, selectedProduct, user]);
+  }, [location.state, selectedProduct, user, authLoading]);
 
   const handleSaveDraft = async () => {
     if (!user) return;
@@ -1069,7 +1096,9 @@ export default function Creator() {
 
   const handleSelectProduct = (product: ProductType) => {
     if (!user) {
-      navigate('/login', { state: { from: location.pathname, startProduct: product } });
+      // `from` como objeto: LoginForm/RegisterForm solo reenvían el estado así;
+      // con un texto, tras iniciar sesión volvía a "Elige tu producto".
+      navigate('/login', { state: { from: { pathname: location.pathname, state: { startProduct: product } } } });
       return;
     }
     setSelectedProduct(product);
@@ -1085,7 +1114,7 @@ export default function Creator() {
 
   const handleConfirmCustomAlbum = async (size: CustomAlbumSize) => {
     if (!user) {
-      navigate('/login', { state: { from: location.pathname, startProduct: 'custom-album' } });
+      navigate('/login', { state: { from: { pathname: location.pathname, state: { startProduct: 'custom-album' } } } });
       return;
     }
     setIsSubmittingCustomAlbum(true);

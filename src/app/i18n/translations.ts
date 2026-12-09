@@ -93,7 +93,8 @@ export const translations = {
     'details.customerExamples': 'Customer Examples',
     'details.customerExamplesDesc': 'See what other customers have created with our products',
     'details.customAlbumTitle': 'Prefer we design it for you? Custom Album',
-    'details.customAlbumDesc': 'Send us your photos and a curator picks the best ones and designs every page for you. You review the draft before it goes to print. Choose it under “Make Your Own”.',
+    'details.customAlbumDesc': 'Send us your photos and a curator picks the best ones and designs every page for you. You review the draft before it goes to print.',
+    'details.customAlbumCta': 'I want the Custom Album',
     'details.makeYourOwn': 'Make Your Own',
 
     // Product Selection
@@ -419,7 +420,8 @@ export const translations = {
     'details.customerExamples': 'Ejemplos de Clientes',
     'details.customerExamplesDesc': 'Mira lo que otros clientes han creado con nuestros productos',
     'details.customAlbumTitle': '¿Prefieres que lo diseñemos por ti? Álbum Personalizado',
-    'details.customAlbumDesc': 'Nos envías tus fotos y una curadora escoge las mejores y diseña cada página por ti. Revisas el borrador antes de imprimir. Elígelo en «Crea el Tuyo».',
+    'details.customAlbumDesc': 'Nos envías tus fotos y una curadora escoge las mejores y diseña cada página por ti. Revisas el borrador antes de imprimir.',
+    'details.customAlbumCta': 'Quiero el Álbum Personalizado',
     'details.makeYourOwn': 'Crea el Tuyo',
 
     // Product Selection

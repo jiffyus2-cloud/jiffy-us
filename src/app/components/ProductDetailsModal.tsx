@@ -1,6 +1,6 @@
 import { X, BookImage, Calendar, Image as ImageIcon, ChevronLeft, ChevronRight, ChevronDown, Sparkles } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { ProductType } from './ProductSelection';
+import { ProductType, SHOW_CUSTOM_ALBUM } from './ProductSelection';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { getColombianHolidays, isHoliday } from '../utils/holidays';
@@ -159,11 +159,15 @@ export default function ProductDetailsModal({ isOpen, onClose, productType, onCo
     if (onConfirm) {
       onConfirm();
     } else {
-      // Desde el landing, "Crea el tuyo" siempre lleva a "Elige tu producto"
-      // (sin preseleccionar) para que el usuario confirme qué quiere crear.
-      onClose();
-      navigate('/create');
+      // Desde la descripción de un producto el usuario ya sabe qué quiere crear:
+      // se salta "Elige tu producto" y entra directo a crear ese producto.
+      startProduct(productType);
     }
+  };
+
+  const startProduct = (product: ProductType) => {
+    onClose();
+    navigate('/create', { state: { startProduct: product } });
   };
 
   const CalendarPreview = useMemo(() => {
@@ -312,7 +316,7 @@ export default function ProductDetailsModal({ isOpen, onClose, productType, onCo
               </div>
 
               {/* Álbum Personalizado: el mismo álbum, diseñado por una curadora */}
-              {productType === 'album' && showCustomAlbumNote && (
+              {SHOW_CUSTOM_ALBUM && productType === 'album' && showCustomAlbumNote && (
                 <div className="mt-4 md:mt-6 flex items-start gap-3 md:gap-4 bg-gray-50 border border-gray-100 rounded-2xl p-4 md:p-5">
                   <div className="w-9 h-9 md:w-10 md:h-10 shrink-0 rounded-full bg-black text-white flex items-center justify-center">
                     <Sparkles className="w-4 h-4 md:w-5 md:h-5" />
@@ -320,6 +324,13 @@ export default function ProductDetailsModal({ isOpen, onClose, productType, onCo
                   <div>
                     <h4 className="text-base md:text-lg font-bold leading-tight">{t('details.customAlbumTitle')}</h4>
                     <p className="text-sm text-gray-600 mt-1">{t('details.customAlbumDesc')}</p>
+                    <button
+                      type="button"
+                      onClick={() => startProduct('custom-album')}
+                      className="mt-2 text-sm font-semibold underline underline-offset-2 hover:text-gray-600"
+                    >
+                      {t('details.customAlbumCta')}
+                    </button>
                   </div>
                 </div>
               )}

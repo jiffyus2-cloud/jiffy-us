@@ -7,9 +7,10 @@ export type ProductType = 'album' | 'calendar' | 'custom-album';
 
 /**
  * Oculto de momento: en «Elige tu producto» solo se ofrecen álbum y calendario.
- * Poner en true para volver a mostrar la tarjeta de álbum personalizado.
+ * Poner en true para volver a mostrar la tarjeta de álbum personalizado (y su
+ * nota con enlace en la descripción del álbum del landing).
  */
-const SHOW_CUSTOM_ALBUM = false;
+export const SHOW_CUSTOM_ALBUM = false;
 
 interface ProductSelectionProps {
   onSelectProduct: (product: ProductType) => void;
