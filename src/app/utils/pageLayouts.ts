@@ -64,6 +64,14 @@ export interface PageVariant {
   /** Cómo se llama en el selector del editor. */
   label: string;
   slots: SlotRect[];
+  /**
+   * Página de una sola foto que se encaja con un margen fijo en cm: la foto,
+   * con la proporción `photoAspect` (ancho/alto real), se centra en la hoja y
+   * su lado largo queda a `marginCm` de los bordes. Como el margen es en cm y
+   * no en %, los marcos se calculan con la medida real de cada tamaño
+   * (`getPageVariants`); `slots` es solo un valor de reserva.
+   */
+  fit?: { photoAspect: number; marginCm: number };
 }
 
 /**
@@ -110,8 +118,10 @@ const PAGE_SLOTS: Record<AlbumFormat, Record<number, PageVariant[]>> = {
       // Margen del 5 % (1 cm en 20x20, 1,5 cm en 30x30).
       { id: 'margin', label: 'Con borde', slots: [{ x: 5.03, y: 5.03, w: 89.93, h: 89.93 }] },
       { id: 'bleed', label: 'Sin bordes', slots: FULL_BLEED },
-      { id: 'portrait', label: 'Vertical', slots: [{ x: 15.02, y: 0, w: 69.97, h: 100 }] },
-      { id: 'landscape', label: 'Horizontal', slots: [{ x: 0, y: 15.02, w: 100, h: 69.97 }] },
+      // Diciembre de 2026: la vertical y la horizontal dejan de ir a sangre y
+      // quedan a 1 cm de los bordes, con la proporción del pliego (0,70).
+      { id: 'portrait', label: 'Vertical', slots: [{ x: 15.02, y: 0, w: 69.97, h: 100 }], fit: { photoAspect: 0.7, marginCm: 1 } },
+      { id: 'landscape', label: 'Horizontal', slots: [{ x: 0, y: 15.02, w: 100, h: 69.97 }], fit: { photoAspect: 1 / 0.7, marginCm: 1 } },
     ],
     2: [
       { id: 'row', label: 'Lado a lado', slots: [
@@ -172,8 +182,10 @@ const PAGE_SLOTS: Record<AlbumFormat, Record<number, PageVariant[]>> = {
     1: [
       { id: 'margin', label: 'Con borde', slots: [{ x: 5.53, y: 7.09, w: 88.94, h: 85.83 }] },
       { id: 'bleed', label: 'Sin bordes', slots: FULL_BLEED },
-      { id: 'panorama', label: 'Panorámica', slots: [{ x: 0, y: 17.23, w: 100, h: 65.54 }] },
-      { id: 'portrait', label: 'Vertical', slots: [{ x: 24.85, y: 0, w: 50.3, h: 100 }] },
+      // Panorámica y vertical a 1 cm de los bordes (antes a sangre), con la
+      // proporción del pliego: 2,03 y 0,67.
+      { id: 'panorama', label: 'Panorámica', slots: [{ x: 0, y: 17.23, w: 100, h: 65.54 }], fit: { photoAspect: 2.03, marginCm: 1 } },
+      { id: 'portrait', label: 'Vertical', slots: [{ x: 24.85, y: 0, w: 50.3, h: 100 }], fit: { photoAspect: 0.67, marginCm: 1 } },
     ],
     2: [
       { id: 'row', label: 'Lado a lado', slots: [
@@ -241,7 +253,8 @@ const PAGE_SLOTS: Record<AlbumFormat, Record<number, PageVariant[]>> = {
     1: [
       { id: 'margin', label: 'Con borde', slots: [{ x: 7.2, y: 5.33, w: 85.61, h: 89.34 }] },
       { id: 'bleed', label: 'Sin bordes', slots: FULL_BLEED },
-      { id: 'landscape', label: 'Horizontal', slots: [{ x: 0, y: 17.85, w: 100, h: 64.3 }] },
+      // A 1 cm de los bordes (antes a sangre), con la proporción del pliego: 1,17.
+      { id: 'landscape', label: 'Horizontal', slots: [{ x: 0, y: 17.85, w: 100, h: 64.3 }], fit: { photoAspect: 1.17, marginCm: 1 } },
     ],
     2: [
       // El pliego vertical no trae las dos lado a lado.
@@ -369,7 +382,28 @@ export function getClosestAllowed(count: number, size?: string | null): number {
  * venga de datos antiguos): esos no ofrecen nada que elegir.
  */
 export function getPageVariants(count: number, size?: string | null): PageVariant[] {
-  return PAGE_SLOTS[getAlbumFormat(size)][count] ?? [];
+  const variants = PAGE_SLOTS[getAlbumFormat(size)][count] ?? [];
+  if (!variants.some(v => v.fit)) return variants;
+  const page = getInnerPageSizeCm(size);
+  return variants.map(v => (v.fit ? { ...v, slots: [fitSlotWithMargin(page, v.fit)] } : v));
+}
+
+/** Marco centrado con la proporción `photoAspect` y su lado largo a `marginCm` de los bordes. */
+function fitSlotWithMargin(
+  { wCm, hCm }: { wCm: number; hCm: number },
+  { photoAspect, marginCm }: { photoAspect: number; marginCm: number },
+): SlotRect {
+  const availW = wCm - 2 * marginCm;
+  const availH = hCm - 2 * marginCm;
+  const fitsByHeight = availW / availH > photoAspect;
+  const w = fitsByHeight ? availH * photoAspect : availW;
+  const h = fitsByHeight ? availH : availW / photoAspect;
+  return {
+    x: (((wCm - w) / 2) / wCm) * 100,
+    y: (((hCm - h) / 2) / hCm) * 100,
+    w: (w / wCm) * 100,
+    h: (h / hCm) * 100,
+  };
 }
 
 /** Qué variante está aplicada de verdad, resolviendo valores viejos o vacíos. */

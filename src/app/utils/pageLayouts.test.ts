@@ -135,11 +135,41 @@ describe('getPageSlots', () => {
     expect(near(ratioOf(SQUARE_20, 'bleed'), 1)).toBe(true);
     expect(near(ratioOf(SQUARE_20, 'portrait'), 0.7)).toBe(true);
     expect(near(ratioOf(SQUARE_20, 'landscape'), 1.43)).toBe(true);
-    // Horizontal: panorámica 2,03 y vertical estrecha 0,67.
-    expect(near(ratioOf(HORIZONTAL, 'panorama'), 2.03)).toBe(true);
-    expect(near(ratioOf(HORIZONTAL, 'portrait'), 0.67)).toBe(true);
-    // Vertical: la horizontal centrada, 1,17.
-    expect(near(ratioOf(VERTICAL, 'landscape'), 1.17)).toBe(true);
+    // Las que van a 1 cm de margen se calculan con la hoja real, así que la
+    // proporción se mide en cm: panorámica 2,03, vertical estrecha 0,67 y,
+    // en el vertical, la horizontal 1,17.
+    const realRatioOf = (size: string, id: string) => {
+      const s = getPageSlots(1, id, size)[0];
+      const { wCm, hCm } = getInnerPageSizeCm(size);
+      return (s.w * wCm) / (s.h * hCm);
+    };
+    expect(realRatioOf(HORIZONTAL, 'panorama')).toBeCloseTo(2.03, 2);
+    expect(realRatioOf(HORIZONTAL, 'portrait')).toBeCloseTo(0.67, 2);
+    expect(realRatioOf(VERTICAL, 'landscape')).toBeCloseTo(1.17, 2);
+    expect(realRatioOf(SQUARE_30, 'portrait')).toBeCloseTo(0.7, 2);
+  });
+
+  it('las de 1 foto vertical, horizontal y panorámica quedan a 1 cm del borde y centradas', () => {
+    const cases: [string, string][] = [
+      [SQUARE_20, 'portrait'], [SQUARE_20, 'landscape'],
+      [SQUARE_30, 'portrait'], [SQUARE_30, 'landscape'],
+      [HORIZONTAL, 'panorama'], [HORIZONTAL, 'portrait'],
+      [VERTICAL, 'landscape'],
+    ];
+    for (const [size, id] of cases) {
+      const s = getPageSlots(1, id, size)[0];
+      const { wCm, hCm } = getInnerPageSizeCm(size);
+      const left = (s.x / 100) * wCm;
+      const top = (s.y / 100) * hCm;
+      const right = wCm - left - (s.w / 100) * wCm;
+      const bottom = hCm - top - (s.h / 100) * hCm;
+      // Centrada en los dos ejes.
+      expect(left).toBeCloseTo(right, 6);
+      expect(top).toBeCloseTo(bottom, 6);
+      // El lado más ajustado queda a 1 cm exacto, y el otro nunca por debajo.
+      expect(Math.min(left, top)).toBeCloseTo(1, 6);
+      expect(Math.max(left, top)).toBeGreaterThanOrEqual(1);
+    }
   });
 
   it('respeta las proporciones de slot del pliego', () => {
