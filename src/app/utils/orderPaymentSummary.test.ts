@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeOrderPayment, formatPaymentLine, shortSize, shippingFromAddress, orderCopies, clampCopies } from './orderPaymentSummary';
+import { describeOrderPayment, describeOrderShipping, formatPaymentLine, shortSize, shippingFromAddress, orderCopies, clampCopies } from './orderPaymentSummary';
 
 const snapshotOrder = {
   total: 191000,
@@ -52,6 +52,35 @@ describe('describeOrderPayment', () => {
 
   it('acorta los tamaños', () => {
     expect(shortSize('Vertical 28x21 cm')).toBe('28x21 cm');
+  });
+});
+
+describe('describeOrderShipping', () => {
+  const withSummary = (extra: any, status = 'paid') => ({ status, paymentSummary: { ...snapshotOrder.paymentSummary, ...extra } });
+
+  it('envío pagado: destino y valor cobrado', () => {
+    expect(describeOrderShipping(withSummary({}))).toMatchObject({ title: 'Envío pagado', place: 'Nacional · Bogotá', cost: '$16.000', note: null });
+  });
+
+  it('no dice «pagado» si el pedido sigue pendiente de pago', () => {
+    expect(describeOrderShipping(withSummary({}, 'pending_payment'))).toMatchObject({ title: 'Envío a domicilio', cost: '$16.000' });
+  });
+
+  it('recogida en punto, con o sin desglose', () => {
+    const expected = { title: 'Recogida en punto', place: 'Arboleda, Cali', cost: 'Sin costo' };
+    expect(describeOrderShipping(withSummary({ shippingMethod: 'pickup', pickupLocation: 'Arboleda, Cali', shipping: 0 }))).toMatchObject(expected);
+    expect(describeOrderShipping({ status: 'paid', shippingAddress: { city: 'Cali', address: 'Recogida en punto: Arboleda, Cali' } })).toMatchObject(expected);
+  });
+
+  it('compra conjunta: el pedido secundario muestra el envío de la compra, no «Gratis»', () => {
+    const d = describeOrderShipping(withSummary({ shipping: 0, group: { index: 1, count: 3, shipping: 16000 } }));
+    expect(d).toMatchObject({ title: 'Envío pagado', cost: '$16.000' });
+    expect(d.note).toContain('3 productos');
+  });
+
+  it('pedidos antiguos o sin dirección: no inventa el valor', () => {
+    expect(describeOrderShipping({ status: 'paid', shippingAddress: { city: 'Cali', address: 'Calle 1' } })).toMatchObject({ title: 'Envío a domicilio', place: 'Local · Cali', cost: 'No registrado' });
+    expect(describeOrderShipping({ status: 'saved_draft' })).toMatchObject({ method: 'unknown', title: 'Sin datos de envío' });
   });
 });
 
