@@ -9,6 +9,8 @@ import OwnerDashboard from './components/OwnerDashboard';
 import { LoginForm } from './components/auth/LoginForm';
 import { RegisterForm } from './components/auth/RegisterForm';
 import { Header } from './components/navigation/Header';
+import { ResumeEditingPrompt } from './components/ResumeEditingBanner';
+import RouteCrash from './components/RouteCrash';
 import ProtectedRoute from './components/ProtectedRoute';
 import { SupportFab } from './components/support/SupportFab';
 import OneclicLabPage, { ONECLIC_LAB_PATH } from './components/oneclic/OneclicLabPage';
@@ -32,6 +34,7 @@ const AuthLayout = ({ children }: { children: React.ReactNode }) => (
 const RootLayout = () => (
   <>
     <Outlet />
+    <ResumeEditingPrompt />
     <SupportFab />
   </>
 );
@@ -39,6 +42,7 @@ const RootLayout = () => (
 export const router = createBrowserRouter([
   {
     element: <RootLayout />,
+    errorElement: <RouteCrash />,
     children: [
   {
     path: '/',

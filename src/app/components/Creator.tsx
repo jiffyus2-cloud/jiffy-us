@@ -13,11 +13,14 @@ import { useAuth } from '../../hooks/useAuth';
 import { useCart } from '../context/CartContext';
 import { useStoragePolicy } from '../../hooks/useStoragePolicy';
 import { Album, Calendar, CustomAlbumProduct, BASE_ALBUM, BASE_CALENDAR, BASE_CUSTOM_ALBUM } from '../types/products';
-import { lookupUploaded, recordUploaded, purgeExpiredUploads, getReservedOrderId, setReservedOrderId, clearReservedOrderId } from '../utils/uploadLedger';
+import { lookupUploaded, recordUploaded, signatureForUrl, purgeExpiredUploads, getReservedOrderId, setReservedOrderId, clearReservedOrderId } from '../utils/uploadLedger';
 import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, PageCountChangedError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES, newOrderId, storageUrlExists, type UploadHooks, type UploadCount } from '../../services/orderService';
 import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
+import { getDraft, putDraft, deleteDraft } from '../utils/draftDb';
+import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
+import ResumeEditingBanner from './ResumeEditingBanner';
 import { createSaveQueue, withTimeout, isDefinitelyOffline, SaveTimeoutError, SaveCancelledError, type SaveTaskContext, type EnqueueOptions } from '../utils/saveQueue';
 
 /** Tiempo máximo sin avance (ninguna foto subida) antes de abandonar un guardado. */
@@ -25,53 +28,16 @@ const SAVE_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 /** Consulta del tope de borradores antes de crear uno nuevo. */
 const DRAFT_LIMIT_CHECK_TIMEOUT_MS = 20 * 1000;
 
-const DB_NAME = 'JiffyAppDB';
-const STORE_NAME = 'drafts';
+const GUEST_DRAFT_KEY = 'pending_checkout';
+/** Cada cuánto, como mucho, se anota la sesión de edición en el dispositivo. */
+const SESSION_WRITE_DELAY_MS = 800;
+/** Consultar el pedido al recuperar la sesión; sin respuesta manda la copia local. */
+const RESUME_CHECK_TIMEOUT_MS = 8 * 1000;
 
-const saveDraftToDB = (data: any): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME);
-    request.onsuccess = () => {
-      const db = request.result;
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(data, 'pending_checkout');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    };
-    request.onerror = () => reject(request.error);
-  });
-};
-
-const loadDraftFromDB = (): Promise<any> => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME);
-    request.onsuccess = () => {
-      const db = request.result;
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const getReq = tx.objectStore(STORE_NAME).get('pending_checkout');
-      getReq.onsuccess = () => resolve(getReq.result);
-      getReq.onerror = () => reject(getReq.error);
-    };
-    request.onerror = () => reject(request.error);
-  });
-};
-
-const clearDraftFromDB = (): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME);
-    request.onsuccess = () => {
-      const db = request.result;
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete('pending_checkout');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    };
-    request.onerror = () => reject(request.error);
-  });
-};
+// Una sola cola para toda la app, no una por montaje: si el cliente sale del
+// editor con un guardado en curso y vuelve a entrar, los dos escribirían el
+// mismo pedido a la vez y el más viejo podía quedar encima.
+const saveQueue = createSaveQueue({ idleTimeoutMs: SAVE_IDLE_TIMEOUT_MS });
 
 type Step = 'product' | 'customization' | 'organize' | 'checkout' | 'custom-album-info';
 
@@ -193,10 +159,9 @@ export default function Creator() {
     }
   }, [currentStep, user]);
 
-  useEffect(() => {
-    const checkSavedDrafts = async () => {
+  const checkSavedDrafts = async (opts?: { ignoreLocalSession?: boolean }) => {
       if (!user) return;
-      if (selectedProduct) return;
+      if (selectedProduct && !freshStartRef.current) return;
       if (location.state?.fromCheckout) return;
       // Viene del carrito a crear OTRO producto: ofrecerle retomar borradores
       // (entre ellos, los que ya están en el carrito) solo confunde.
@@ -210,6 +175,9 @@ export default function Creator() {
       // borradores que retomar.
       const startProduct = location.state?.startProduct as ProductType | undefined;
       if (startProduct === 'custom-album') return;
+      // Hay una edición sin terminar en este dispositivo: se retoma o se ofrece
+      // esa primero, que es más nueva que cualquier borrador del servidor.
+      if (!opts?.ignoreLocalSession && await getLocalSession(user.uid)) return;
       try {
         const allDrafts = await getUserSavedDrafts(user.uid);
         const drafts = startProduct
@@ -230,9 +198,8 @@ export default function Creator() {
       } catch (e) {
         console.error('Error checking saved drafts', e);
       }
-    };
-    checkSavedDrafts();
-  }, [user]);
+  };
+  useEffect(() => { void checkSavedDrafts(); }, [user]);
 
   // ───────────────────────────────────────────────────────────────────────────
   // Cola de guardado
@@ -249,12 +216,10 @@ export default function Creator() {
   // sigue. Antes, un autoguardado colgado (sin red) dejaba detrás, esperando para
   // siempre, al clic en "Guardar borrador", y el botón no paraba de cargar.
   // ───────────────────────────────────────────────────────────────────────────
-  const saveQueueRef = useRef<ReturnType<typeof createSaveQueue> | null>(null);
-  if (!saveQueueRef.current) saveQueueRef.current = createSaveQueue({ idleTimeoutMs: SAVE_IDLE_TIMEOUT_MS });
   const enqueueSave = <T,>(
     task: (ctx: SaveTaskContext) => Promise<T>,
     opts?: EnqueueOptions<T>
-  ): Promise<T> => saveQueueRef.current!.enqueue(task, opts);
+  ): Promise<T> => saveQueue.enqueue(task, opts);
 
   /**
    * Espejo del estado de diseño, refrescado en cada render. Los guardados leen de aquí
@@ -383,7 +348,15 @@ export default function Creator() {
         // carpeta de Storage y no se le sobrescribe el nombre/correo con los del admin.
         const assist = adminEditRef.current;
         const ownerUid = assist?.userId ?? user!.uid;
-        const existingId = activeDraftIdRef.current || resumingOrderId || undefined;
+        const version = designVersionRef.current;
+        let existingId = activeDraftIdRef.current || resumingOrderId || undefined;
+        // La sesión recuperada pudo alcanzar a crear su pedido justo antes del
+        // corte: sin esta consulta se guardaría un segundo borrador igual.
+        if (!existingId && !assist && resumedReservedIdRef.current) {
+          const prior = await getOrder(resumedReservedIdRef.current).catch(() => null) as any;
+          if (prior && ASSISTABLE_DRAFT_STATUSES.includes(prior.status)) existingId = prior.id;
+          resumedReservedIdRef.current = null;
+        }
 
         // Pedido nuevo: se reserva su id (y su carpeta) hasta que exista de verdad,
         // para que un primer guardado cortado no obligue a subirlo todo otra vez.
@@ -415,6 +388,7 @@ export default function Creator() {
           setUploadedUrlMap(prev => ({ ...prev, ...result.uploadedUrlMap }));
         }
         setFailedUploadUrls([]);
+        markServerSaved(version, result.uploadedUrlMap);
         return result.orderId;
       },
       // null = "no se guardó" (coalescado). Así el llamante no muestra el banner
@@ -516,7 +490,7 @@ export default function Creator() {
           product: activeProduct,
           productType: designRef.current.selectedProduct,
         };
-        await saveDraftToDB(draftData);
+        await putDraft(GUEST_DRAFT_KEY, draftData);
         navigate('/login', { state: { from: location.pathname } });
         return;
       }
@@ -536,6 +510,7 @@ export default function Creator() {
         return;
       }
 
+      finishedRef.current = true; // guardado y camino al pago: ya no hay nada que recuperar
       setResumingOrderId(null);
       // El diseño terminado va al carrito; desde ahí se paga solo o junto con
       // otros productos. Si el carrito está lleno se sigue al pago de este solo.
@@ -643,8 +618,210 @@ export default function Creator() {
       photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants,
       calendarPhotos, calendarPhotoCrops,
       uploadedUrlMap,
+      currentStep, editingPaidOrderId, uid: user?.uid ?? null,
     };
   });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Sesión de edición en el dispositivo (utils/editSession)
+  //
+  // El autoguardado al servidor tarda lo que tarde en subir las fotos. Mientras
+  // tanto, cada cambio queda anotado aquí en menos de un segundo, para que una
+  // recarga o una pestaña descartada por el navegador no se lleve el trabajo.
+  // ───────────────────────────────────────────────────────────────────────────
+  const sessionIdRef = useRef(Math.random().toString(36).slice(2));
+  /** Versión del diseño en pantalla y última versión que llegó al servidor. */
+  const designVersionRef = useRef(0);
+  const savedVersionRef = useRef(0);
+  const serverSavedAtRef = useRef<number | null>(null);
+  /** El próximo cambio es la carga de un diseño ya guardado, no una edición. */
+  const cleanLoadRef = useRef(false);
+  const finishedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const resumedReservedIdRef = useRef<string | null>(null);
+  /** Portada a medio hacer: vive en AlbumCustomization hasta pulsar «Continuar». */
+  const coverDraftRef = useRef<CustomizationOptions | null>(null);
+  const sessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasUnsavedWork = () => designVersionRef.current !== savedVersionRef.current;
+
+  const writeEditSession = () => {
+    if (sessionTimerRef.current) { clearTimeout(sessionTimerRef.current); sessionTimerRef.current = null; }
+    const d = designRef.current;
+    const isCalendar = d.selectedProduct === 'calendar';
+    if (!d.uid || finishedRef.current || adminEditRef.current) return;
+    if (d.selectedProduct !== 'album' && !isCalendar) return;
+    if (d.currentStep !== 'customization' && d.currentStep !== 'organize') return;
+    const custom = isCalendar
+      ? d.calendarCustomization
+      : (d.currentStep === 'customization' ? coverDraftRef.current : null) ?? d.customization;
+    if (!custom) return; // recién elegido el producto: aún no hay nada que perder
+
+    setLocalSession(null); // lo que se ofrecía retomar queda reemplazado por esto
+    const orderId = activeDraftIdRef.current || resumingOrderId;
+    void saveEditSession({
+      id: sessionIdRef.current,
+      uid: d.uid,
+      productType: d.selectedProduct,
+      product: isCalendar ? d.selectedCalendar : d.selectedAlbum,
+      step: d.currentStep,
+      orderId: d.editingPaidOrderId ? null : orderId,
+      paidOrderId: d.editingPaidOrderId,
+      design: {
+        photos: isCalendar ? d.calendarPhotos : d.photos,
+        photoCrops: isCalendar ? d.calendarPhotoCrops : d.photoCrops,
+        textBoxSlots: d.textBoxSlots,
+        pageLayouts: d.pageLayouts,
+        pageLayoutVariants: d.pageLayoutVariants,
+        customization: custom,
+      },
+      uploadedUrlMap: d.uploadedUrlMap,
+      dirty: hasUnsavedWork(),
+      serverSavedAt: serverSavedAtRef.current,
+      reservedOrderId: orderId || d.editingPaidOrderId ? null : getReservedOrderId(d.uid) ?? resumedReservedIdRef.current,
+    });
+    markEditing(location.key, sessionIdRef.current);
+  };
+  const writeEditSessionRef = useRef(writeEditSession);
+  useEffect(() => { writeEditSessionRef.current = writeEditSession; });
+
+  const scheduleEditSession = () => {
+    if (sessionTimerRef.current) return;
+    sessionTimerRef.current = setTimeout(() => writeEditSessionRef.current(), SESSION_WRITE_DELAY_MS);
+  };
+
+  /** Un guardado con la versión `version` del diseño llegó al servidor. */
+  const markServerSaved = (version: number, newUrls: Record<string, string>) => {
+    savedVersionRef.current = Math.max(savedVersionRef.current, version);
+    serverSavedAtRef.current = Date.now();
+    if (mountedRef.current) {
+      scheduleEditSession();
+      return;
+    }
+    // El cliente ya salió del editor y el guardado terminó después.
+    const uid = designRef.current.uid;
+    if (uid && !hasUnsavedWork()) void clearEditSession(uid, sessionIdRef.current);
+    else designRef.current.uploadedUrlMap = { ...designRef.current.uploadedUrlMap, ...newUrls };
+  };
+
+  useEffect(() => {
+    if (!selectedProduct) return;
+    designVersionRef.current++;
+    if (cleanLoadRef.current) {
+      cleanLoadRef.current = false;
+      savedVersionRef.current = designVersionRef.current;
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, customization, calendarPhotos, calendarPhotoCrops, calendarCustomization]);
+
+  useEffect(() => {
+    if (selectedProduct) scheduleEditSession();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, customization, calendarPhotos, calendarPhotoCrops, calendarCustomization, currentStep, activeDraftId, uploadedUrlMap]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    // Al pasar a segundo plano el navegador puede descartar la pestaña sin más aviso.
+    const flush = () => { if (sessionTimerRef.current) writeEditSessionRef.current(); };
+    const onHidden = () => { if (document.visibilityState === 'hidden') flush(); };
+    // Recargar o cerrar a mano con cambios sin subir: que el navegador pregunte.
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      flush();
+      const d = designRef.current;
+      const photoCount = (d.selectedProduct === 'calendar' ? d.calendarPhotos : d.photos)?.length ?? 0;
+      if (finishedRef.current || d.currentStep !== 'organize' || photoCount === 0 || !hasUnsavedWork()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      // Salida normal del editor (no una recarga: ahí este código no corre).
+      mountedRef.current = false;
+      const uid = designRef.current.uid;
+      if (uid && (finishedRef.current || !hasUnsavedWork())) {
+        if (sessionTimerRef.current) clearTimeout(sessionTimerRef.current);
+        void clearEditSession(uid, sessionIdRef.current);
+      } else {
+        flush();
+      }
+      unmarkEditing();
+    };
+  }, []);
+
+  // «Tirar para recargar» y el gesto lateral de «atrás» se disparan sin querer
+  // al arrastrar fotos o subir hasta el principio del álbum (ver theme.css).
+  useEffect(() => {
+    if (currentStep === 'product') return;
+    document.documentElement.classList.add('jiffy-editing');
+    return () => document.documentElement.classList.remove('jiffy-editing');
+  }, [currentStep]);
+
+  /** Edición sin terminar encontrada en el dispositivo, para ofrecer retomarla. */
+  const [localSession, setLocalSession] = useState<EditSession | null>(null);
+  const localLookupRef = useRef<{ uid: string; found: Promise<EditSession | null> } | null>(null);
+  const getLocalSession = (uid: string) => {
+    if (localLookupRef.current?.uid !== uid) localLookupRef.current = { uid, found: loadEditSession(uid) };
+    return localLookupRef.current.found;
+  };
+  const localHandledRef = useRef(false);
+  const resumingLocalRef = useRef<Promise<boolean> | null>(null);
+
+  /** Vuelve a abrir el editor tal como estaba. `false` si esa sesión ya no vale. */
+  const resumeLocalSession = async (session: EditSession): Promise<boolean> => {
+    const orderId = session.paidOrderId || session.orderId;
+    let order: any = null;
+    if (orderId) {
+      try {
+        order = (await withTimeout(getOrder(orderId), RESUME_CHECK_TIMEOUT_MS)) ?? 'missing';
+      } catch (e: any) {
+        // Las reglas responden permission-denied al leer un pedido que no existe.
+        order = e?.code === 'permission-denied' ? 'missing' : null;
+      }
+    }
+    const decision = decideResume(session, order, session.paidOrderId ? PAID_EDITABLE_STATUSES : ASSISTABLE_DRAFT_STATUSES);
+    if (decision === 'drop') {
+      await clearEditSession(session.uid, session.id);
+      return false;
+    }
+
+    if (decision === 'server') {
+      restoreDesignToState(buildDesignDataFromOrder(order, session.productType), order.product, session.productType);
+    } else {
+      const { design, uploadedUrlMap: urlMap } = await reviveEditSession(session);
+      const fileSignatures = session.productType === 'album'
+        ? (design.photos as string[][]).map(page => page.map(url => signatureForUrl(url) ?? (isLocalPhotoUrl(url) ? '' : url)))
+        : [];
+      restoreDesignToState({ ...design, fileSignatures, uploadedUrlMap: urlMap }, session.product, session.productType);
+      cleanLoadRef.current = !session.dirty;
+    }
+    setCurrentStep(session.step);
+    serverSavedAtRef.current = session.serverSavedAt;
+    if (session.paidOrderId) {
+      setEditingPaidOrderId(session.paidOrderId);
+      setIsPageCountLocked(true);
+    } else if (session.orderId && order !== 'missing') {
+      updateActiveDraftId(session.orderId);
+    } else {
+      resumedReservedIdRef.current = session.reservedOrderId;
+    }
+    setLocalSession(null);
+    setShowDraftPrompt(false);
+    setAutoSaveBanner({ text: t('creator.sessionRecovered'), tone: 'ok' });
+    setTimeout(() => setAutoSaveBanner(null), 5000);
+    return true;
+  };
+  const startLocalResume = (session: EditSession) => {
+    const run = resumeLocalSession(session).catch(e => {
+      console.error('No se pudo recuperar la edición guardada en el dispositivo', e);
+      return false;
+    });
+    resumingLocalRef.current = run;
+    return run;
+  };
 
   useEffect(() => {
     const apiKey = import.meta.env.VITE_1CLIC_API_KEY;
@@ -715,6 +892,7 @@ export default function Creator() {
 
   const restoreDesignToState = (designData: any, product: any, productType: ProductType) => {
     freshStartRef.current = false;
+    cleanLoadRef.current = true;
     setSelectedProduct(productType);
     setCurrentStep('customization');
     // El borrador de invitado (IndexedDB) viaja con las equivalencias blob: → Storage
@@ -769,8 +947,31 @@ export default function Creator() {
   };
 
   useEffect(() => {
+    let cancelled = false;
     const restoreState = async () => {
       const state = location.state as any;
+
+      // Hasta saber quién es no se restaura nada: si el borrador del servidor se
+      // cargara antes, taparía la copia del dispositivo, que puede ser más nueva.
+      if (authLoading && !user) return;
+
+      // Lo primero: ¿quedó una edición a medias en este dispositivo?
+      if (resumingLocalRef.current && await resumingLocalRef.current) return;
+      if (user && !selectedProduct && !state?.adminEditOrder && !localHandledRef.current) {
+        const session = await getLocalSession(user.uid);
+        if (cancelled) return; // sigue la ejecución más reciente de este efecto
+        localHandledRef.current = true;
+        if (session) {
+          const wanted = state?.resumeSavedDraft || state?.editPaidOrder || (state?.fromCheckout && state?.orderId) || null;
+          const isWanted = wanted !== null && wanted === (session.paidOrderId || session.orderId);
+          if (state?.resumeLocal || isWanted || wasReloadedWhileEditing(location.key, session.id)) {
+            if (await startLocalResume(session)) return;
+            void checkSavedDrafts({ ignoreLocalSession: true });
+          } else if (wanted === null) {
+            setLocalSession(session);
+          }
+        }
+      }
 
       if (state?.adminEditOrder && !selectedProduct) {
         // Esperar a que Firebase resuelva la sesión: sin ella la lectura fallaría
@@ -877,13 +1078,15 @@ export default function Creator() {
 
       if (state?.designData && !selectedProduct) {
         restoreDesignToState(state.designData, state.product, state.productType);
+        cleanLoadRef.current = false; // diseñado sin sesión: todavía no está en el servidor
       }
       else if (user && !selectedProduct) {
         try {
-          const draft = await loadDraftFromDB();
+          const draft = await getDraft(GUEST_DRAFT_KEY);
           if (draft) {
             restoreDesignToState(draft.designData, draft.product, draft.productType);
-            await clearDraftFromDB(); 
+            cleanLoadRef.current = false;
+            await deleteDraft(GUEST_DRAFT_KEY);
           } else if (state?.startProduct) {
             applyStartProduct(state.startProduct);
           }
@@ -899,6 +1102,7 @@ export default function Creator() {
     };
 
     restoreState();
+    return () => { cancelled = true; };
   }, [location.state, selectedProduct, user, authLoading]);
 
   const handleSaveDraft = async () => {
@@ -933,7 +1137,7 @@ export default function Creator() {
         const audit = await auditSavedPhotos();
         // Si hay un guardado anterior en curso (un autoguardado), este espera
         // detrás: decirlo en el botón en vez de un "Guardando…" sin explicación.
-        if (saveQueueRef.current!.isBusy()) setWaitingPreviousSave(true);
+        if (saveQueue.isBusy()) setWaitingPreviousSave(true);
         const newDraftId = await persistDraft({
           status: 'saved_draft',
           allowShrink,
@@ -1006,10 +1210,11 @@ export default function Creator() {
     setIsSavingDraft(true);
     resetUploadUi();
     const attempt = (allowShrink: boolean) => {
-      if (saveQueueRef.current!.isBusy()) setWaitingPreviousSave(true);
+      if (saveQueue.isBusy()) setWaitingPreviousSave(true);
       return enqueueSave(async ({ signal, heartbeat }) => {
         const audit = await auditSavedPhotos(opts?.overrides, heartbeat);
         if (audit.refs.length > 0) setBrokenPhotosWarning({ ...audit, context: 'saved' });
+        const version = designVersionRef.current;
         const { designData } = buildDesignData(opts?.overrides);
         // En modo asistencia el pedido es del cliente: su uid decide la carpeta.
         const ownerUid = adminEditRef.current?.userId ?? user.uid;
@@ -1021,6 +1226,7 @@ export default function Creator() {
         if (Object.keys(result.uploadedUrlMap).length > 0) {
           setUploadedUrlMap(prev => ({ ...prev, ...result.uploadedUrlMap }));
         }
+        markServerSaved(version, result.uploadedUrlMap);
         setDraftSaveSuccess(true);
         setTimeout(() => setDraftSaveSuccess(false), 2500);
         if (opts?.returnToDashboard && audit.refs.length === 0) navigate('/owner-dashboard');
@@ -1193,7 +1399,8 @@ export default function Creator() {
   useEffect(() => {
     if (currentStep !== 'organize' || !user) return;
     if (editingPaidOrderId) return; // los pedidos pagados solo se guardan explícitamente
-    if (photos.length === 0) return;
+    // El calendario tampoco se guardaba solo: únicamente se miraban las fotos del álbum.
+    if (selectedProduct === 'calendar' ? !calendarPhotos.some(Boolean) : photos.length === 0) return;
 
     hasUnsavedChangesRef.current = true;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
@@ -1205,7 +1412,7 @@ export default function Creator() {
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
-  }, [photos, pageLayouts, pageLayoutVariants, textBoxSlots, photoCrops, currentStep, user, editingPaidOrderId]);
+  }, [photos, pageLayouts, pageLayoutVariants, textBoxSlots, photoCrops, calendarPhotos, calendarPhotoCrops, currentStep, user, editingPaidOrderId]);
 
   useEffect(() => {
     // `visibilitychange` es más fiable que `beforeunload` en iOS/PWA.
@@ -1221,6 +1428,7 @@ export default function Creator() {
   }, [currentStep, user, editingPaidOrderId]);
 
   const handleCustomizationComplete = (options: CustomizationOptions) => {
+    coverDraftRef.current = null;
     setCustomization(options);
     setCurrentStep('organize');
     // Un pedido pagado solo se guarda explícitamente: el autoguardado crearía un
@@ -1328,6 +1536,11 @@ export default function Creator() {
     />
   );
 
+  const handleCoverDraft = (options: CustomizationOptions) => {
+    coverDraftRef.current = options;
+    scheduleEditSession();
+  };
+
   const renderCustomization = () => {
     if (selectedProduct === 'album' && selectedAlbum) {
       return (
@@ -1335,6 +1548,7 @@ export default function Creator() {
           album={selectedAlbum}
           onCustomizationComplete={handleCustomizationComplete}
           initialData={customization}
+          onDraftChange={handleCoverDraft}
         />
       );
     } else if (selectedProduct === 'calendar' && selectedCalendar) {
@@ -1635,6 +1849,14 @@ export default function Creator() {
         onStartNew={handleStartNew}
         onDeleteDraft={handleDeleteDraftFromModal}
       />
+
+      {localSession && !customization && !calendarCustomization && (
+        <ResumeEditingBanner
+          productType={localSession.productType}
+          onResume={() => { void startLocalResume(localSession).then(ok => { if (!ok) setLocalSession(null); }); }}
+          onDismiss={() => { setLocalSession(null); void checkSavedDrafts({ ignoreLocalSession: true }); }}
+        />
+      )}
 
       {showDraftHint && (
         <div

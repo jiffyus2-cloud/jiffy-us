@@ -32,9 +32,11 @@ interface AlbumCustomizationProps {
   album: Album;
   onCustomizationComplete: (options: CustomizationOptions) => void;
   initialData?: CustomizationOptions | null;
+  /** La portada cambió sin pulsar todavía «Continuar»: para no perderla si la página se recarga. */
+  onDraftChange?: (options: CustomizationOptions) => void;
 }
 
-export default function AlbumCustomization({ album, onCustomizationComplete, initialData }: AlbumCustomizationProps) {
+export default function AlbumCustomization({ album, onCustomizationComplete, initialData, onDraftChange }: AlbumCustomizationProps) {
   const { t } = useLanguage();
 
   const [coverType, setCoverType] = useState<'Tela' | 'Papel'>(initialData?.coverType || 'Papel');
@@ -99,17 +101,24 @@ export default function AlbumCustomization({ album, onCustomizationComplete, ini
     }));
   };
 
+  const currentOptions = (): CustomizationOptions => ({
+    coverType,
+    size,
+    coverColor,
+    typographyColor: coverContent.typographyColor,
+    paperType,
+    coverContent,
+  });
+
   const handleContinue = () => {
     if (!isCoverEdited || coverTextOverflows) return;
-    onCustomizationComplete({
-      coverType,
-      size,
-      coverColor,
-      typographyColor: coverContent.typographyColor,
-      paperType,
-      coverContent,
-    });
+    onCustomizationComplete(currentOptions());
   };
+
+  useEffect(() => {
+    if (isCoverEdited) onDraftChange?.(currentOptions());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCoverEdited, coverType, size, coverColor, coverContent]);
 
   const mapSizeToCoverSize = (size: string): '20x20' | '30x30' | '21x28' | '28x21' => {
     if (size.includes('20x20')) return '20x20';

@@ -96,6 +96,7 @@ import { getAlbumPrice } from '../utils/albumPricing';
 import type { CustomizationOptions } from './AlbumCustomization';
 import PreviewImageCropper from './PreviewImageCropper';
 import CropModal from './CropModal';
+import PhotoThumb from './PhotoThumb';
 import { Switch } from './ui/switch';
 import { PageRangeSlider } from './ui/page-range-slider';
 import { RecommendationCard, PlanComposition, PagePriceSummary } from './PagePlanPanels';
@@ -2504,7 +2505,7 @@ export default function PhotoOrganizer({
                         {lowResSlots.map(({ photo, photoIndex, width, height }, n) => (
                           <li key={`${photoIndex}-${photo}`} className="flex items-center gap-2">
                             <span className="w-4 h-4 shrink-0 rounded-full bg-gray-500 text-white text-[9px] font-bold flex items-center justify-center">{n + 1}</span>
-                            <img src={photo} alt="" className="w-8 h-8 rounded object-cover bg-gray-100 shrink-0" />
+                            <PhotoThumb src={photo} className="w-8 h-8 rounded object-cover bg-gray-100 shrink-0" />
                             <span className="text-gray-500">{width}×{height} px</span>
                           </li>
                         ))}
@@ -2681,7 +2682,7 @@ export default function PhotoOrganizer({
                   </button>
                 </div>
                 <div className="flex items-center gap-3">
-                  {movingPhoto && <img src={movingPhoto} alt="" className="w-14 h-14 rounded-lg object-cover border-2 border-black shrink-0" />}
+                  {movingPhoto && <PhotoThumb src={movingPhoto} className="w-14 h-14 rounded-lg object-cover border-2 border-black shrink-0" />}
                   <p className="text-sm text-gray-600"><RichText text={t('organizer.swapDesc')} /></p>
                 </div>
                 <AlbumPageFrame size={sizeStr} className="mx-auto w-full max-w-xs border-gray-200 shadow-sm">
@@ -2698,7 +2699,7 @@ export default function PhotoOrganizer({
                           className="group relative w-full h-full overflow-hidden bg-gray-100 disabled:cursor-not-allowed"
                         >
                           {slot.photo ? (
-                            <img src={slot.photo} alt="" className="w-full h-full object-cover" />
+                            <PhotoThumb src={slot.photo} className="w-full h-full object-cover" />
                           ) : (
                             <span className="w-full h-full flex items-center justify-center text-[10px] font-bold text-gray-400 border border-dashed border-gray-300">
                               {isText ? 'Texto' : 'Vacío'}
@@ -3722,7 +3723,7 @@ export default function PhotoOrganizer({
                   </p>
                   {deleteSlotConfirm.url && (
                     <div className="w-full aspect-square bg-gray-100 rounded-xl overflow-hidden flex items-center justify-center">
-                      <img src={deleteSlotConfirm.url} className="w-full h-full object-contain" alt="Foto a eliminar" />
+                      <PhotoThumb src={deleteSlotConfirm.url} className="w-full h-full object-contain" alt="Foto a eliminar" />
                     </div>
                   )}
                 </>

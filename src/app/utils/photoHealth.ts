@@ -7,6 +7,8 @@
 // y el PDF salía con huecos. Aquí se comprueba de verdad que cada foto carga y
 // se decodifica, para avisar al guardar y antes de generar los PDF.
 
+import { withDecodeSlot } from './decodeGate';
+
 export interface PhotoRef {
   url: string;
   /** Página del álbum (0-based), posición del calendario, o -1 para la portada. */
@@ -120,7 +122,7 @@ function loadOnce(url: string, crossOrigin: boolean, timeoutMs: number): Promise
     if (crossOrigin) img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = async () => {
-      try { await img.decode(); } catch { /* naturalWidth decide */ }
+      try { await withDecodeSlot(() => img.decode()); } catch { /* naturalWidth decide */ }
       finish(img.naturalWidth > 0 && img.naturalHeight > 0 ? 'ok' : 'error');
     };
     img.onerror = () => finish('error');
@@ -158,10 +160,12 @@ export async function isDecodableImageBlob(blob: Blob): Promise<boolean> {
   if (!blob || blob.size === 0) return false;
   if (typeof createImageBitmap === 'function') {
     try {
-      const bmp = await createImageBitmap(blob);
-      const ok = bmp.width > 0 && bmp.height > 0;
-      bmp.close();
-      return ok;
+      return await withDecodeSlot(async () => {
+        const bmp = await createImageBitmap(blob);
+        const ok = bmp.width > 0 && bmp.height > 0;
+        bmp.close();
+        return ok;
+      });
     } catch {
       // Safari antiguo no decodifica todo vía createImageBitmap: probar con <img>.
     }

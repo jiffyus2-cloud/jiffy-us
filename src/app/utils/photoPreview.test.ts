@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { __setPreviewGeneratorForTests, getPhotoPreview } from './photoPreview';
+import { __setPreviewGeneratorForTests, getPhotoPreview, releasePhotoPreview } from './photoPreview';
 
 afterEach(() => __setPreviewGeneratorForTests(null));
 
@@ -25,6 +25,27 @@ describe('getPhotoPreview', () => {
     await getPhotoPreview('x');
     await getPhotoPreview('x');
     expect(calls).toBe(1);
+  });
+
+  it('las fotos que ya salieron de pantalla dejan la cola; las que siguen a la vista, no', async () => {
+    const made: string[] = [];
+    __setPreviewGeneratorForTests(async src => {
+      made.push(src);
+      await new Promise(r => setTimeout(r, 2));
+      return `p:${src}`;
+    });
+    const first = getPhotoPreview('1');
+    void getPhotoPreview('2');
+    void getPhotoPreview('3');
+    void getPhotoPreview('3'); // en dos marcos a la vez
+    const last = getPhotoPreview('4');
+    releasePhotoPreview('1'); // ya empezada: termina
+    releasePhotoPreview('2');
+    releasePhotoPreview('3'); // el otro marco la sigue queriendo
+    expect(await first).toBe('p:1');
+    expect(await last).toBe('p:4');
+    expect(made).toEqual(['1', '3', '4']);
+    expect(await getPhotoPreview('2')).toBe('p:2'); // si vuelve a hacer falta, se hace
   });
 
   it('si falla devuelve la URL original y la cola sigue funcionando', async () => {

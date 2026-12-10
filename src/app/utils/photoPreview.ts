@@ -14,20 +14,46 @@
  * el editor se comporta como antes.
  */
 
+import { withDecodeSlot } from './decodeGate';
+
 /** Lado largo de la vista previa: nítida en una página del editor, incluso a pantalla completa en el móvil. */
 export const PREVIEW_MAX_DIM = 1000;
 
 type Generator = (src: string) => Promise<string>;
 
-const cache = new Map<string, Promise<string>>();
-let queue: Promise<unknown> = Promise.resolve();
+interface Entry {
+  promise: Promise<string>;
+  resolve: (url: string) => void;
+  /** Marcos que la quieren ahora mismo. */
+  wanted: number;
+  started: boolean;
+}
+
+const cache = new Map<string, Entry>();
+let queue: string[] = [];
+let running = false;
 let generator: Generator = generatePreviewUrl;
 
 /** Solo para pruebas: sustituye el generador real (que necesita DOM) y vacía la caché. */
 export function __setPreviewGeneratorForTests(fn: Generator | null) {
   generator = fn ?? generatePreviewUrl;
   cache.clear();
-  queue = Promise.resolve();
+  queue = [];
+}
+
+async function runQueue() {
+  if (running) return;
+  running = true;
+  try {
+    for (let src = queue.shift(); src !== undefined; src = queue.shift()) {
+      const entry = cache.get(src);
+      if (!entry) continue;
+      entry.started = true;
+      entry.resolve(await Promise.resolve(src).then(generator).catch(() => src as string));
+    }
+  } finally {
+    running = false;
+  }
 }
 
 /**
@@ -38,16 +64,27 @@ export function __setPreviewGeneratorForTests(fn: Generator | null) {
  */
 export function getPhotoPreview(src: string): Promise<string> {
   const hit = cache.get(src);
-  if (hit) return hit;
-  const run = queue.then(() => generator(src)).catch(() => src);
-  queue = run.then(() => undefined, () => undefined);
-  cache.set(src, run);
-  return run;
+  if (hit) { hit.wanted++; return hit.promise; }
+  let resolve!: (url: string) => void;
+  const promise = new Promise<string>(r => { resolve = r; });
+  cache.set(src, { promise, resolve, wanted: 1, started: false });
+  queue.push(src);
+  void runQueue();
+  return promise;
 }
 
-/** Vista previa ya lista, sin esperar (para pintarla en el primer render si existe). */
-export function peekPhotoPreview(src: string): Promise<string> | undefined {
-  return cache.get(src);
+/**
+ * El marco que la pidió se alejó o se cerró. Si nadie más la espera y aún no
+ * había empezado, sale de la cola: al bajar rápido por un álbum largo, las
+ * fotos en pantalla no esperan detrás de las cientos que ya pasaron.
+ */
+export function releasePhotoPreview(src: string): void {
+  const entry = cache.get(src);
+  if (!entry) return;
+  entry.wanted = Math.max(0, entry.wanted - 1);
+  if (entry.wanted > 0 || entry.started) return;
+  cache.delete(src);
+  queue = queue.filter(s => s !== src);
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -71,22 +108,28 @@ async function generatePreviewUrl(src: string): Promise<string> {
     const scale = Math.min(1, PREVIEW_MAX_DIM / Math.max(w, h));
     // Ya es pequeña: no hay nada que ganar.
     if (scale >= 0.9) return src;
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    try {
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return src;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-      return blob ? URL.createObjectURL(blob) : src;
-    } finally {
-      // Safari no suelta el búfer del lienzo por sí solo.
-      canvas.width = 0;
-      canvas.height = 0;
-    }
+    // El turno cubre solo el dibujo (ahí se decodifica el original), no la
+    // descarga: una red lenta no debe frenar a quien espera para decodificar.
+    return await withDecodeSlot(() => drawPreview(img, w * scale, h * scale, src), { urgent: true });
   } finally {
     img.src = '';
+  }
+}
+
+async function drawPreview(img: HTMLImageElement, w: number, h: number, src: string): Promise<string> {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w));
+  canvas.height = Math.max(1, Math.round(h));
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return src;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    return blob ? URL.createObjectURL(blob) : src;
+  } finally {
+    // Safari no suelta el búfer del lienzo por sí solo.
+    canvas.width = 0;
+    canvas.height = 0;
   }
 }
