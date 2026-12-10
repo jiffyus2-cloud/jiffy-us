@@ -29,6 +29,9 @@ import {
   updateOrderDesign,
   createDraftOrder,
   PageCountChangedError,
+  updateOrderStatus,
+  returnOrderToPaid,
+  OrderNotInProductionError,
   type UploadContext,
 } from './orderService';
 import { SaveCancelledError } from '../app/utils/saveQueue';
@@ -325,6 +328,41 @@ describe('updateOrderDesign sobre un pedido pagado', () => {
     vi.mocked(firestore.getDoc).mockResolvedValue(paidOrder('saved_draft', 4) as any);
     await updateOrderDesign('paid-1', 'uid-1', design(6));
     expect(firestore.updateDoc).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('devolver un pedido de producción a pagado', () => {
+  const order = (data: any) => ({ exists: () => true, data: () => data });
+
+  beforeEach(async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.doc).mockReturnValue({ id: 'o1' } as any);
+    vi.mocked(firestore.updateDoc).mockClear();
+  });
+
+  it('al entrar a producción recuerda con qué estado de pago venía', async () => {
+    const firestore = await import('firebase/firestore');
+    await updateOrderStatus('o1', 'en_produccion', 'mock_paid');
+    await updateOrderStatus('o1', 'enviado', 'en_produccion');
+    const payloads = vi.mocked(firestore.updateDoc).mock.calls.map(c => c[1] as any);
+    expect(payloads[0]).toMatchObject({ status: 'en_produccion', paidStatus: 'mock_paid' });
+    expect(payloads[1]).not.toHaveProperty('paidStatus');
+  });
+
+  it('vuelve al estado recordado, o a `paid` en los pedidos que no lo tienen', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockResolvedValueOnce(order({ status: 'en_produccion', paidStatus: 'mock_paid' }) as any);
+    expect(await returnOrderToPaid('o1')).toBe('mock_paid');
+    vi.mocked(firestore.getDoc).mockResolvedValueOnce(order({ status: 'en_produccion' }) as any);
+    expect(await returnOrderToPaid('o1')).toBe('paid');
+    expect(vi.mocked(firestore.updateDoc).mock.calls.map(c => (c[1] as any).status)).toEqual(['mock_paid', 'paid']);
+  });
+
+  it('no hace retroceder un pedido que ya salió de producción', async () => {
+    const firestore = await import('firebase/firestore');
+    vi.mocked(firestore.getDoc).mockResolvedValueOnce(order({ status: 'enviado' }) as any);
+    await expect(returnOrderToPaid('o1')).rejects.toBeInstanceOf(OrderNotInProductionError);
+    expect(firestore.updateDoc).not.toHaveBeenCalled();
   });
 });
 

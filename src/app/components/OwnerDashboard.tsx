@@ -9,7 +9,7 @@ import { saveAs } from 'file-saver';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { Header } from './navigation/Header';
-import { AlertCircle, Lock, LogOut, Download, Eye, Search, Loader2, Trash2, Settings as SettingsIcon, ShoppingBag, Tag, Save, Plus, Star, ChevronRight, Package, Zap, Users, FileText, Images, Sparkles, Ticket, Pencil, X, CalendarDays, HardDrive, Mail, Undo2, Bug } from 'lucide-react';
+import { AlertCircle, Lock, LogOut, Download, Eye, Search, Loader2, Trash2, Settings as SettingsIcon, ShoppingBag, Tag, Save, Plus, Star, ChevronLeft, ChevronRight, Package, Zap, Users, FileText, Images, Sparkles, Ticket, Pencil, X, CalendarDays, HardDrive, Mail, Undo2, Bug } from 'lucide-react';
 import ConnectionsSection from './ConnectionsSection';
 import SystemImagesSection from './SystemImagesSection';
 import SystemTextsSection from './SystemTextsSection';
@@ -20,7 +20,7 @@ import DebugSection from './DebugSection';
 import EmailCampaignsSection from './EmailCampaignsSection';
 import OrderEmailAutomationsSection from './OrderEmailAutomationsSection';
 import { notifyOrderStatusChange } from '../../services/massEmailApi';
-import { updateOrderStatus, ASSISTABLE_DRAFT_STATUSES, isLegacyOrder } from '../../services/orderService';
+import { updateOrderStatus, returnOrderToPaid, OrderNotInProductionError, ASSISTABLE_DRAFT_STATUSES, isLegacyOrder } from '../../services/orderService';
 import OrderDetailsModal from './OrderDetailsModal';
 import OrderPaidSummary from './OrderPaidSummary';
 import OrderCopiesBadge from './OrderCopiesBadge';
@@ -776,7 +776,7 @@ const OwnerDashboard: React.FC = () => {
 
   const handleUpdateOrderStatus = async (orderId: string, newStatus: string) => {
     try {
-      await updateOrderStatus(orderId, newStatus);
+      await updateOrderStatus(orderId, newStatus, orders.find(o => o.id === orderId)?.status);
       // Correo automático del nuevo estado (si está activado). No bloquea ni falla el cambio.
       void notifyOrderStatusChange(orderId);
       const now = new Date().toISOString();
@@ -786,6 +786,34 @@ const OwnerDashboard: React.FC = () => {
     } catch (error) {
       console.error('Error updating order status:', error);
       alert('No se pudo actualizar el estado del pedido.');
+    }
+  };
+
+  // Devolver de «En Producción» a «Pagado» (p. ej. para corregir el álbum). No avisa
+  // al cliente: el correo de «Pagado» confirma un cobro y aquí no hay ninguno nuevo.
+  const [returningOrderId, setReturningOrderId] = useState<string | null>(null);
+  const handleReturnToPaid = async (order: Order) => {
+    const ok = window.confirm(
+      `¿Devolver el pedido #${order.id.slice(0, 8)} de ${order.shippingAddress?.name || order.customerName || 'este cliente'} a "Pagado"?\n\n` +
+      'El álbum se podrá volver a editar. Si ya descargaste los PDF, descárgalos de nuevo antes de imprimir. ' +
+      'Al cliente no se le envía ningún correo.'
+    );
+    if (!ok) return;
+    setReturningOrderId(order.id);
+    try {
+      const status = await returnOrderToPaid(order.id);
+      const now = new Date().toISOString();
+      setOrders(prev => prev.map(o => o.id === order.id ? { ...o, status, updatedAt: now } : o));
+    } catch (error) {
+      console.error('Error devolviendo el pedido a Pagado:', error);
+      if (error instanceof OrderNotInProductionError) {
+        alert('Este pedido ya no está en producción. Se actualizará la lista.');
+        void fetchOrders();
+      } else {
+        alert('No se pudo devolver el pedido a "Pagado".');
+      }
+    } finally {
+      setReturningOrderId(null);
     }
   };
 
@@ -1651,6 +1679,15 @@ const OwnerDashboard: React.FC = () => {
                                     </button>
                                   )}
                                 </div>
+                                {col.id === 'en_produccion' && (
+                                  <button
+                                    onClick={() => handleReturnToPaid(order)}
+                                    disabled={returningOrderId !== null}
+                                    className="mt-2 w-full flex items-center justify-center gap-1 py-1.5 px-2 text-xs font-bold text-green-700 bg-green-50 hover:bg-green-100 rounded-lg transition-colors disabled:opacity-50"
+                                  >
+                                    {returningOrderId === order.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <ChevronLeft className="w-3 h-3" />} Devolver a Pagado
+                                  </button>
+                                )}
                               </div>
                             ))}
                           </div>
