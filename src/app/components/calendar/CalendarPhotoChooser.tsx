@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Image as ImageIcon, X } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { RichText } from '../ui/RichText';
+import PhotoThumb from '../PhotoThumb';
 
 interface CalendarPhotoChooserProps {
   files: File[];
@@ -80,7 +81,7 @@ export default function CalendarPhotoChooser({ files, max, onConfirm, onCancel }
                       <span className="text-[9px] leading-tight break-all line-clamp-2">{file.name}</span>
                     </div>
                   ) : (
-                    <img
+                    <PhotoThumb
                       src={urls[i]}
                       alt={file.name}
                       className={`w-full h-full object-cover transition-all ${isDiscarded ? 'opacity-30 grayscale' : ''}`}

@@ -24,6 +24,11 @@ const SIGNATURE_INDEX = 'signature';
 /** Caducidad de la copia. Pasado este tiempo la selección ya no se ofrece. */
 export const PENDING_PHOTO_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** Álbum y calendario comparten almacén, pero no deben mezclar sus fotos. */
+export type PhotoScope = 'album' | 'calendar';
+
+const scopeOf = (row: { scope?: PhotoScope }): PhotoScope => row.scope ?? 'album';
+
 export interface PendingPhotoInput {
   id: string;
   blob: Blob;
@@ -35,6 +40,8 @@ export interface PendingPhotoInput {
   signature: string;
   /** Posición dentro de la selección, para restaurarla en el mismo orden. */
   order: number;
+  /** Producto al que pertenece; sin él, el álbum (copias anteriores a este campo). */
+  scope?: PhotoScope;
 }
 
 export interface PendingPhoto extends PendingPhotoInput {
@@ -110,8 +117,8 @@ export function savePendingPhotos(items: PendingPhotoInput[]): Promise<boolean> 
   );
 }
 
-/** Devuelve la selección guardada, en orden, descartando la caducada. */
-export function loadPendingPhotos(ttlMs = PENDING_PHOTO_TTL_MS): Promise<PendingPhoto[]> {
+/** Devuelve la selección guardada de un producto, en orden, descartando la caducada. */
+export function loadPendingPhotos(scope: PhotoScope = 'album', ttlMs = PENDING_PHOTO_TTL_MS): Promise<PendingPhoto[]> {
   const cutoff = Date.now() - ttlMs;
   let rows: PendingPhoto[] = [];
   return runTx(
@@ -120,7 +127,7 @@ export function loadPendingPhotos(ttlMs = PENDING_PHOTO_TTL_MS): Promise<Pending
       const req = store.getAll();
       req.onsuccess = () => {
         rows = (req.result as PendingPhoto[])
-          .filter(r => r && r.blob && r.savedAt >= cutoff)
+          .filter(r => r && r.blob && r.savedAt >= cutoff && scopeOf(r) === scope)
           .sort((a, b) => a.order - b.order);
       };
     },
@@ -147,9 +154,19 @@ export function findPendingPhotoBySignature(signature: string): Promise<PendingP
   );
 }
 
-/** Borra la copia entera (el usuario quitó todas las fotos o descartó la recuperación). */
-export function clearPendingPhotos(): Promise<boolean> {
-  return runTx('readwrite', store => { store.clear(); }, () => true, false);
+/** Borra la copia de un producto (el usuario quitó todas las fotos o descartó la recuperación). */
+export function clearPendingPhotos(scope: PhotoScope = 'album'): Promise<boolean> {
+  return runTx(
+    'readwrite',
+    store => {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        (req.result as PendingPhoto[]).forEach(row => { if (scopeOf(row) === scope) store.delete(row.id); });
+      };
+    },
+    () => true,
+    false
+  );
 }
 
 /** Borra solo lo caducado. Se llama al montar el organizador. */

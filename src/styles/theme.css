@@ -228,3 +228,10 @@
     scrollbar-width: none;
   }
 }
+/* Con el editor abierto (clase puesta por Creator.tsx) se anulan dos gestos del
+   navegador que recargan o abandonan la página sin querer: «tirar hacia abajo
+   para recargar» en el móvil y el deslizamiento lateral de «atrás». */
+html.jiffy-editing,
+html.jiffy-editing body {
+  overscroll-behavior: none;
+}

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
 import ImageCropper from './ImageCropper';
-import { getPhotoPreview } from '../utils/photoPreview';
+import { usePhotoPreview } from '../hooks/usePhotoPreview';
 
 interface PreviewImageCropperProps {
   /** URL original de la foto: la que se guarda, se sube y se imprime. */
@@ -15,38 +15,15 @@ interface PreviewImageCropperProps {
 /**
  * `ImageCropper` para el editor: muestra una copia liviana de la foto (ver
  * utils/photoPreview) y solo la prepara cuando el marco se acerca a la
- * pantalla. Así un álbum de cientos de fotos no decodifica cientos de
- * originales a la vez, que es lo que tumbaba la página en iPhone.
+ * pantalla; cuando se aleja, la suelta. Así un álbum de cientos de fotos no
+ * mantiene cientos de imágenes en memoria, que es lo que tumbaba la página en
+ * iPhone.
  *
  * No se usa en el PDF ni en el visor del pedido: allí manda el original.
  */
 export default function PreviewImageCropper({ src, position, alt, onError, onRetry }: PreviewImageCropperProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [preview, setPreview] = useState<{ for: string; url: string } | null>(null);
-
-  useEffect(() => {
-    if (visible) return;
-    const el = wrapperRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') { setVisible(true); return; }
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(e => e.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    }, { rootMargin: '800px 0px' });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visible]);
-
-  useEffect(() => {
-    if (!visible || !src) return;
-    let cancelled = false;
-    void getPhotoPreview(src).then(url => { if (!cancelled) setPreview({ for: src, url }); });
-    return () => { cancelled = true; };
-  }, [visible, src]);
-
-  const ready = preview && preview.for === src ? preview.url : null;
+  const ready = usePhotoPreview(wrapperRef, src);
 
   return (
     <div ref={wrapperRef} className="w-full h-full">

@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useMemo, useEffect } from 'react';
 import { 
   Upload, X, Image as ImageIcon, Trash2,
   Check, Edit3, Plus, Pencil, Loader2, Calendar as CalendarIcon, Crop as CropIcon, AlertCircle, Info, ListChecks
@@ -7,7 +7,8 @@ import { Calendar } from '../types/products';
 import { useLanguage } from '../context/LanguageContext';
 import { RichText } from './ui/RichText';
 import { CalendarCustomizationOptions } from './CalendarCustomization';
-import ImageCropper from './ImageCropper';
+import PreviewImageCropper from './PreviewImageCropper';
+import PhotoThumb from './PhotoThumb';
 import CropModal from './CropModal';
 import { convertPhotoFile, PHOTO_ACCEPT } from '../utils/imageUtils';
 import { CalendarMonthSheet, CalendarTemplatePage, getCalendarMonths, getPhotoAspect, MONTHS_ES, normalizeCalendarDesign, normalizeCalendarType, useCalendarHolidays } from './calendar/CalendarTemplate';
@@ -16,6 +17,8 @@ import CalendarPhotoChooser from './calendar/CalendarPhotoChooser';
 import { moveCalendarMonths, swapCalendarPhotos, type CalendarPhotoState } from './calendar/calendarReorder';
 import CalendarMonthPhotosModal from './calendar/CalendarMonthPhotosModal';
 import { usePhotoSource } from '../hooks/usePhotoSource';
+import { savePendingPhotos, purgeExpiredPendingPhotos } from '../utils/photoStore';
+import { registerPhotoSignature, signatureForUrl } from '../utils/uploadLedger';
 
 interface CalendarOrganizerProps {
   calendar: Calendar;
@@ -57,13 +60,18 @@ export default function CalendarOrganizer({
   const pendingLowResRef = useRef<Map<string, {width: number, height: number}>>(new Map());
 
   // Firmas de archivo por slot (para detección de duplicados)
-  const [fileSignatures, setFileSignatures] = useState<string[]>([]);
+  const [fileSignatures, setFileSignatures] = useState<string[]>(() => photos.map(p => signatureForUrl(p) ?? ''));
   // Modal de foto duplicada
   const [duplicateModal, setDuplicateModal] = useState<{
     file: File;
     onConfirm: () => void;
     onCancel: () => void;
   } | null>(null);
+
+  const duplicateFile = duplicateModal?.file;
+  const duplicatePreviewUrl = useMemo(() => (duplicateFile ? URL.createObjectURL(duplicateFile) : undefined), [duplicateFile]);
+  useEffect(() => () => { if (duplicatePreviewUrl) URL.revokeObjectURL(duplicatePreviewUrl); }, [duplicatePreviewUrl]);
+  useEffect(() => { void purgeExpiredPendingPhotos(); }, []);
 
   // Fotos elegidas de más: el cliente decide cuáles caben (ver CalendarPhotoChooser)
   const [photoChoice, setPhotoChoice] = useState<{ files: File[]; max: number } | null>(null);
@@ -108,10 +116,12 @@ export default function CalendarOrganizer({
       const img = new Image();
       img.onload = () => {
         const minDim = Math.min(img.width, img.height);
-        resolve({ file, url, isLowRes: minDim < 1080, width: img.width, height: img.height });
+        URL.revokeObjectURL(url); // solo hacía falta para medir
+        resolve({ file, url: '', isLowRes: minDim < 1080, width: img.width, height: img.height });
       };
       img.onerror = () => {
-        resolve({ file, url, isLowRes: false, width: 0, height: 0 }); 
+        URL.revokeObjectURL(url);
+        resolve({ file, url: '', isLowRes: false, width: 0, height: 0 }); 
       };
       img.src = url;
     });
@@ -146,8 +156,11 @@ export default function CalendarOrganizer({
   const uploadChosenFiles = async (filesArray: File[]) => {
     if (filesArray.length === 0) return;
     setIsValidating(true);
-    const convertedFiles = await Promise.all(filesArray.map(convertPhotoFile));
-    const results = await Promise.all(convertedFiles.map(checkImageDimensions));
+    // De una en una: las 48 fotos de golpe agotaban la memoria en el teléfono.
+    const results: Awaited<ReturnType<typeof checkImageDimensions>>[] = [];
+    for (const original of filesArray) {
+      results.push(await checkImageDimensions(await convertPhotoFile(original)));
+    }
 
     // Guardar info de baja resolución para mostrar el ícono después
     results.filter(r => r.isLowRes).forEach(r => {
@@ -187,6 +200,28 @@ export default function CalendarOrganizer({
     processSpecificUpload(file, slot);
   };
 
+  /**
+   * URL de una foto que entra al calendario. Deja también su copia en disco
+   * (como el álbum): si el navegador recarga la página, la foto se recupera.
+   */
+  const createPhotoUrl = (file: File): string => {
+    const url = URL.createObjectURL(file);
+    const signature = getFileKey(file);
+    registerPhotoSignature(url, signature);
+    void savePendingPhotos([{
+      id: `cal-${signature}`,
+      blob: file,
+      name: file.name,
+      size: file.size,
+      type: file.type,
+      lastModified: file.lastModified,
+      signature,
+      order: 0, // en el calendario la posición la guarda el diseño
+      scope: 'calendar',
+    }]);
+    return url;
+  };
+
   const processBatchUpload = async (finalFiles: File[]) => {
     if (finalFiles.length === 0) return;
 
@@ -213,7 +248,7 @@ export default function CalendarOrganizer({
         let idx = 0;
         for (let i = 0; i < requiredPhotos && idx < filesToUpload.length; i++) {
           if (!newPhotos[i] || newPhotos[i].trim() === '') {
-            const newUrl = URL.createObjectURL(filesToUpload[idx]);
+            const newUrl = createPhotoUrl(filesToUpload[idx]);
             newPhotos[i] = newUrl;
             updatedSigs[i] = getFileKey(filesToUpload[idx]);
             const fk = getFileKey(filesToUpload[idx]);
@@ -258,7 +293,7 @@ export default function CalendarOrganizer({
     const existingKeys = new Set(fileSignatures.filter(Boolean));
 
     const doUpload = () => {
-      const newUrl = URL.createObjectURL(file);
+      const newUrl = createPhotoUrl(file);
       const newPhotos = [...photos];
       while (newPhotos.length < requiredPhotos) newPhotos.push('');
       newPhotos[slot] = newUrl;
@@ -378,7 +413,7 @@ export default function CalendarOrganizer({
           </p>
           <div className="w-full aspect-square bg-gray-100 rounded-xl overflow-hidden mb-6">
             <img
-              src={URL.createObjectURL(duplicateModal.file)}
+              src={duplicatePreviewUrl}
               className="w-full h-full object-contain"
               alt="Foto duplicada"
             />
@@ -418,7 +453,7 @@ export default function CalendarOrganizer({
     return (
       <div key={globalIdx} className="relative bg-gray-200 overflow-hidden w-full h-full group">
         {photo && photo.trim() !== '' ? (
-          <ImageCropper
+          <PreviewImageCropper
             src={photo}
             position={crop || { x: 50, y: 50, zoom: 1 }}
             onRetry={() => openSpecificPhoto(globalIdx)}
@@ -674,7 +709,7 @@ export default function CalendarOrganizer({
                   return (
                     <li key={`${idx}-${photo}`} className="flex items-center gap-2">
                       <span className="w-4 h-4 shrink-0 rounded-full bg-gray-500 text-white text-[9px] font-bold flex items-center justify-center">{n + 1}</span>
-                      <img src={photo} alt="" className="w-8 h-8 rounded object-cover bg-gray-100 shrink-0" />
+                      <PhotoThumb src={photo} className="w-8 h-8 rounded object-cover bg-gray-100 shrink-0" />
                       <span className="text-gray-500">{month ? `${month.name} ${month.year} · ` : ''}{width}×{height} px</span>
                     </li>
                   );

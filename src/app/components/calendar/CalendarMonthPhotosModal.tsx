@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArrowLeftRight, Image as ImageIcon, Settings, X } from 'lucide-react';
-import ImageCropper from '../ImageCropper';
+import PreviewImageCropper from '../PreviewImageCropper';
 import { useLanguage } from '../../context/LanguageContext';
 import { RichText } from '../ui/RichText';
 import type { CalendarCrop } from './calendarReorder';
@@ -72,7 +72,7 @@ export default function CalendarMonthPhotosModal({
   };
 
   const renderPhoto = (i: number) => hasPhoto(i)
-    ? <ImageCropper src={photos[i]} position={crops[i] || { x: 50, y: 50, zoom: 1 }} />
+    ? <PreviewImageCropper src={photos[i]} position={crops[i] || { x: 50, y: 50, zoom: 1 }} />
     : (
       <div className="w-full h-full flex items-center justify-center text-gray-400 bg-gray-100">
         <ImageIcon className="w-5 h-5 opacity-40" />
