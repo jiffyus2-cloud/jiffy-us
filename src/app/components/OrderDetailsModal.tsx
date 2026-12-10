@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Package, Calendar as CalendarIcon, MapPin, CreditCard, BookOpen, Layers, CheckCircle2, Clock, Image as ImageIcon, Pencil, AlertTriangle, Loader2 } from 'lucide-react';
+import { X, Package, Calendar as CalendarIcon, CreditCard, BookOpen, Layers, CheckCircle2, Clock, Image as ImageIcon, Pencil, AlertTriangle, Loader2, Truck, Store } from 'lucide-react';
 import { collectOrderPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, getOrderPhotoKind, type PhotoRef } from '../utils/photoHealth';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -12,7 +12,7 @@ import { getHolidayCountryName, DEFAULT_HOLIDAY_COUNTRY } from '../utils/holiday
 import { getAlbumPageSlots } from '../utils/albumPageData';
 import { AlbumFillerPage, AlbumPageFrame, AlbumPageSlots } from './AlbumPageRender';
 import { getPageAspectRatio } from '../utils/pageLayouts';
-import { orderCopies } from '../utils/orderPaymentSummary';
+import { describeOrderShipping, orderCopies } from '../utils/orderPaymentSummary';
 import OrderFirebaseInfoPanel from './OrderFirebaseInfoPanel';
 
 // Importación de la imagen blanca local
@@ -330,6 +330,8 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
 
   const productString = String(order.product?.type || order.product?.id || order.product?.name || (order as any).productType || '').toLowerCase();
   const copies = orderCopies(order);
+  const shippingInfo = describeOrderShipping(order);
+  const isPickup = shippingInfo.method === 'pickup';
   const isCalendar = productString.includes('calendar') || productString.includes('calendario') || order.customization?.year !== undefined;
   const isAlbum = productString.includes('album') || productString.includes('photobook');
 
@@ -572,13 +574,31 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
               <div className="space-y-4">
                 <div className="flex items-center gap-2 text-gray-900 font-bold">
-                  <MapPin className="w-5 h-5 text-primary" />
-                  <h4>Dirección de Envío</h4>
+                  {isPickup ? <Store className="w-5 h-5 text-primary" /> : <Truck className="w-5 h-5 text-primary" />}
+                  <h4>Envío</h4>
                 </div>
-                <div className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm space-y-1 text-sm text-gray-700">
+                <div className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm space-y-1 text-sm text-gray-700" data-testid="order-shipping">
+                  <div className="pb-3 mb-3 border-b border-gray-100">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="font-bold text-gray-900 text-base">{shippingInfo.title}</p>
+                        {shippingInfo.place && <p className="text-gray-500 font-medium">{shippingInfo.place}</p>}
+                      </div>
+                      <span className="shrink-0 font-bold text-gray-900 text-base">{shippingInfo.cost}</span>
+                    </div>
+                    {shippingInfo.note && <p className="mt-1 text-xs text-gray-500">{shippingInfo.note}</p>}
+                  </div>
                   <p className="font-bold text-gray-900 text-base mb-1">{order.shippingAddress?.name}</p>
-                  <p className="font-medium text-gray-600">{order.shippingAddress?.address}</p>
-                  <p className="font-medium text-gray-600">{order.shippingAddress?.city}, {order.shippingAddress?.zipCode}</p>
+                  {/* En una recogida la dirección guardada repite el punto, que ya sale arriba. */}
+                  {!(isPickup && shippingInfo.place) && (
+                    <>
+                      <p className="font-medium text-gray-600">{order.shippingAddress?.address}</p>
+                      {order.shippingAddress?.addressExtra && (
+                        <p className="font-medium text-gray-600">{order.shippingAddress.addressExtra}</p>
+                      )}
+                      <p className="font-medium text-gray-600">{[order.shippingAddress?.city, order.shippingAddress?.department, order.shippingAddress?.zipCode].filter(Boolean).join(', ')}</p>
+                    </>
+                  )}
                   <div className="pt-2 mt-2 border-t border-gray-50 space-y-0.5">
                     <p className="text-gray-400 font-medium italic">{order.shippingAddress?.email}</p>
                     {order.shippingAddress?.phone && (

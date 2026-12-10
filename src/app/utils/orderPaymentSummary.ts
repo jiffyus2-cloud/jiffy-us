@@ -277,6 +277,54 @@ export function describeOrderPayment(order: any): PaymentDescription {
   return reconstructed(order);
 }
 
+export interface OrderShippingInfo {
+  method: ShippingMethod;
+  /** «Envío pagado», «Recogida en punto»… */
+  title: string;
+  /** Destino o punto de recogida. */
+  place: string | null;
+  /** Valor del envío ya escrito («$16.000», «Gratis»…). */
+  cost: string;
+  /** Aclaración cuando el valor no se explica solo. */
+  note: string | null;
+}
+
+/** Estados en los que el cobro ya se hizo (`mock_paid` se cerró sin cobro). */
+const CHARGED_STATUSES = ['paid', 'en_produccion', 'enviado', 'entregado'];
+
+/** Cómo recibe el cliente el pedido y qué pagó por ello, para «Detalles del Pedido». */
+export function describeOrderShipping(order: any): OrderShippingInfo {
+  const s: PaymentSummarySnapshot | null = order?.paymentSummary?.version === 1 ? order.paymentSummary : null;
+  const addr = shippingFromAddress(order);
+  const method = s ? s.shippingMethod : addr.method;
+
+  if (method === 'pickup') {
+    return {
+      method, title: 'Recogida en punto', place: (s ? s.pickupLocation : addr.pickupLocation) || null,
+      cost: 'Sin costo', note: null,
+    };
+  }
+  if (method === 'unknown') {
+    return { method, title: 'Sin datos de envío', place: null, cost: 'No registrado', note: null };
+  }
+
+  const place = [method === 'cali' ? 'Local' : 'Nacional', (s ? s.shippingCity : addr.city) || null].filter(Boolean).join(' · ');
+  // Pedidos sin desglose: no se sabe cuánto del total fue envío, y no se inventa.
+  if (!s) return { method, title: 'Envío a domicilio', place, cost: 'No registrado', note: 'Pedido anterior al desglose: el valor del envío no quedó guardado.' };
+
+  // En una compra conjunta el envío se cobra una sola vez, en el pedido principal.
+  const group = s.group && s.group.count > 1 ? s.group : null;
+  const amount = group ? group.shipping : s.shipping;
+  const charged = CHARGED_STATUSES.includes(order?.status);
+  return {
+    method,
+    title: amount > 0 && charged ? 'Envío pagado' : 'Envío a domicilio',
+    place,
+    cost: amount > 0 ? cop(amount) : 'Gratis',
+    note: group && amount > 0 ? `Un solo envío para los ${group.count} productos de la compra.` : null,
+  };
+}
+
 /** Texto plano de una línea con su importe, para listas y exportaciones. */
 export function formatPaymentLine(line: PaymentLine): string {
   if (line.amount === undefined) return line.label;
