@@ -941,7 +941,12 @@ export async function deleteSavedDraft(draftId: string): Promise<void> {
   await deleteDoc(docRef);
 }
 
-export async function updateOrderStatus(orderId: string, status: string): Promise<void> {
+/**
+ * `previousStatus` es el estado del que sale el pedido: al entrar a producción se
+ * recuerda en `paidStatus` si era `paid` o `mock_paid` (cerrado sin cobro), para
+ * que `returnOrderToPaid` lo devuelva tal como estaba.
+ */
+export async function updateOrderStatus(orderId: string, status: string, previousStatus?: string): Promise<void> {
   const docRef = doc(db, 'orders', orderId);
   const now = new Date().toISOString();
   // `deliveredAt` decide cuándo el pedido pasa a «Archivados» en el panel; no se
@@ -950,7 +955,33 @@ export async function updateOrderStatus(orderId: string, status: string): Promis
     status,
     updatedAt: now,
     ...(status === 'entregado' ? { deliveredAt: now } : {}),
+    ...(status === 'en_produccion' && previousStatus && PAID_EDITABLE_STATUSES.includes(previousStatus)
+      ? { paidStatus: previousStatus } : {}),
   });
+}
+
+/** El pedido ya no está en producción (p. ej. se marcó enviado desde otra pestaña). */
+export class OrderNotInProductionError extends Error {
+  constructor(public status: string) {
+    super(`El pedido ya no está en producción (estado actual: ${status})`);
+    this.name = 'OrderNotInProductionError';
+  }
+}
+
+/**
+ * Devuelve un pedido de «En Producción» a «Pagado», donde se puede volver a editar.
+ * Se relee el pedido porque el panel puede estar desactualizado: uno ya enviado no
+ * debe retroceder. Devuelve el estado en el que quedó.
+ */
+export async function returnOrderToPaid(orderId: string): Promise<string> {
+  const docRef = doc(db, 'orders', orderId);
+  const snap = await getDoc(docRef);
+  if (!snap.exists()) throw new Error('Order not found');
+  const order = snap.data();
+  if (order.status !== 'en_produccion') throw new OrderNotInProductionError(String(order.status));
+  const status = PAID_EDITABLE_STATUSES.includes(order.paidStatus) ? order.paidStatus : 'paid';
+  await updateDoc(docRef, { status, updatedAt: new Date().toISOString() });
+  return status;
 }
 
 export async function updateOrderDesign(
