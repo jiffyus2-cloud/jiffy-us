@@ -180,6 +180,13 @@ export const APP_TEXTS_ES: Record<string, string> = {
   'calendarOrg.monthSwapDesc': 'Cada mes tiene 4 fotos fijas, así que se intercambian: la foto que toques pasa a este mes.',
   'calendarOrg.duplicateDesc': 'La foto **"{name}"** ya fue añadida anteriormente al calendario.',
 
+  // ── Avisos generales de la página ─────────────────────────────────────────
+  'app.chunkUpdateTitle': 'Hay una versión nueva de Jiffy',
+  'app.chunkUpdateDesc': 'La publicamos mientras tenías esta página abierta y una parte no se pudo cargar: puede que las fotos HEIC no se vean o que falten los festivos de otros países. Tu diseño está guardado en este dispositivo: cierra esta página, vuelve a abrirla para seguir donde estabas y añade otra vez las fotos que no cargaron.',
+  'app.chunkOfflineTitle': 'No hay conexión a internet',
+  'app.chunkOfflineDesc': 'Una parte de la página no se pudo cargar: puede que las fotos HEIC no se vean. Tu diseño sigue aquí. Cuando tengas conexión, añade otra vez las fotos que no cargaron.',
+  'app.chunkDismiss': 'Entendido',
+
   // ── Creador (guardado y avisos) ───────────────────────────────────────────
   'creator.photoLossZero': 'No guardamos: el diseño se quedaría sin ninguna de tus {count} fotos. Recarga la página y vuelve a abrir el borrador; el guardado anterior sigue intacto.',
   'creator.photoLossConfirm': 'Tu diseño pasaría de {before} a {after} fotos guardadas.\n\nSi no borraste fotos a propósito, cancela y avísanos.\n\n¿Continuar de todos modos?',

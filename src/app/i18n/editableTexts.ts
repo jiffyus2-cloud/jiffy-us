@@ -38,6 +38,7 @@ const GROUPS: Array<{ prefix: string; label: string }> = [
   { prefix: 'photos.', label: 'Subir fotos' },
   { prefix: 'organizer.', label: 'Editor del álbum' },
   { prefix: 'creator.', label: 'Guardado del diseño' },
+  { prefix: 'app.', label: 'Avisos generales' },
   { prefix: 'draft.', label: 'Borradores' },
   { prefix: 'checkout.', label: 'Pago' },
   { prefix: 'success.', label: 'Pago completado' },
