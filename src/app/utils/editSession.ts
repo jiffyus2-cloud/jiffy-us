@@ -49,6 +49,8 @@ export interface EditSession {
   serverSavedAt: number | null;
   /** Id reservado para el primer guardado: si llegó a crearse justo antes del corte, es este. */
   reservedOrderId: string | null;
+  /** Altura de la página en el último cambio, para volver a ese punto del álbum. */
+  scrollY?: number;
 }
 
 const isLocal = (url: unknown): url is string =>
@@ -110,6 +112,33 @@ export function decideResume(
   }
   return 'local';
 }
+
+/**
+ * El equipo edita el pedido de un cliente: su sesión va aparte, para no
+ * mezclarse con un diseño propio de esa misma cuenta.
+ */
+export const assistSessionUid = (uid: string) => `${uid}#assist`;
+
+/**
+ * ¿Se retoma la copia local de una asistencia tras recargarse la página? Solo
+ * si es ese pedido, quedaban cambios y el cliente no lo guardó entre tanto.
+ */
+export function canResumeAssist(session: EditSession | null, order: { id: string; updatedAt?: string }): session is EditSession {
+  if (!session?.dirty || (session.paidOrderId || session.orderId) !== order.id) return false;
+  const serverTime = order.updatedAt ? Date.parse(order.updatedAt) : NaN;
+  return !Number.isFinite(serverTime) || serverTime <= (session.serverSavedAt ?? 0) + CLOCK_SKEW_MS;
+}
+
+const AUTOSAVE_QUIET_MS = 20 * 1000;
+const AUTOSAVE_MAX_WAIT_MS = 60 * 1000;
+
+/**
+ * Cuánto esperar para autoguardar en el servidor: 20 s sin cambios, pero nunca
+ * más de un minuto desde el primero. Sin ese tope, quien edita sin parar
+ * reiniciaba la espera con cada cambio y no guardaba nunca.
+ */
+export const autosaveDelay = (firstChangeAt: number, now: number): number =>
+  Math.min(AUTOSAVE_QUIET_MS, Math.max(0, firstChangeAt + AUTOSAVE_MAX_WAIT_MS - now));
 
 // ── Almacenamiento ──────────────────────────────────────────────────────────
 

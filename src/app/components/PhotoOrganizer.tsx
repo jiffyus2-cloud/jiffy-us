@@ -97,6 +97,7 @@ import type { CustomizationOptions } from './AlbumCustomization';
 import PreviewImageCropper from './PreviewImageCropper';
 import CropModal from './CropModal';
 import PhotoThumb from './PhotoThumb';
+import { useFileDrop } from '../hooks/useFileDrop';
 import { Switch } from './ui/switch';
 import { PageRangeSlider } from './ui/page-range-slider';
 import { RecommendationCard, PlanComposition, PagePriceSummary } from './PagePlanPanels';
@@ -2765,6 +2766,8 @@ export default function PhotoOrganizer({
       </>
     );
   };
+
+  useFileDrop(step === 'upload' && !isValidating && !conversionProgress && !photoSource.busy ? ingestInitialFiles : null);
 
   if (step === 'upload') {
     return (
