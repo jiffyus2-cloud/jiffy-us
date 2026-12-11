@@ -19,8 +19,9 @@ import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
 import { getDraft, putDraft, deleteDraft } from '../utils/draftDb';
-import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, assistSessionUid, canResumeAssist, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
+import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, assistSessionUid, canResumeAssist, autosaveDelay, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
 import ResumeEditingBanner from './ResumeEditingBanner';
+import LeaveEditorPrompt from './LeaveEditorPrompt';
 import { useFileDrop } from '../hooks/useFileDrop';
 import { createSaveQueue, withTimeout, isDefinitelyOffline, SaveTimeoutError, SaveCancelledError, type SaveTaskContext, type EnqueueOptions } from '../utils/saveQueue';
 
@@ -684,6 +685,7 @@ export default function Creator() {
       },
       uploadedUrlMap: d.uploadedUrlMap,
       dirty: hasUnsavedWork(),
+      scrollY: d.currentStep === 'organize' ? Math.round(window.scrollY) : 0,
       serverSavedAt: serverSavedAtRef.current,
       reservedOrderId: orderId || d.editingPaidOrderId ? null : getReservedOrderId(d.uid) ?? resumedReservedIdRef.current,
     });
@@ -772,6 +774,14 @@ export default function Creator() {
     return () => document.documentElement.classList.remove('jiffy-editing');
   }, [currentStep]);
 
+  /** Hay algo hecho en pantalla: fotos colocadas o una portada empezada. */
+  const isEditingNow = () => {
+    const d = designRef.current;
+    if (finishedRef.current) return false;
+    if (d.currentStep === 'customization') return !!coverDraftRef.current || (d.photos?.length ?? 0) > 0;
+    return d.currentStep === 'organize' && ((d.selectedProduct === 'calendar' ? d.calendarPhotos : d.photos)?.length ?? 0) > 0;
+  };
+
   /** Edición sin terminar encontrada en el dispositivo, para ofrecer retomarla. */
   const [localSession, setLocalSession] = useState<EditSession | null>(null);
   const localLookupRef = useRef<{ uid: string; found: Promise<EditSession | null> } | null>(null);
@@ -790,7 +800,9 @@ export default function Creator() {
     restoreDesignToState({ ...design, fileSignatures, uploadedUrlMap: urlMap }, session.product, session.productType);
     cleanLoadRef.current = !session.dirty;
   };
-  const showSessionRecovered = () => {
+  const showSessionRecovered = (scrollY = 0) => {
+    // El cambio de paso sube al principio: esperar a que el álbum esté pintado.
+    if (scrollY > 0) setTimeout(() => window.scrollTo({ top: scrollY, behavior: 'auto' }), 300);
     setAutoSaveBanner({ text: t('creator.sessionRecovered'), tone: 'ok' });
     setTimeout(() => setAutoSaveBanner(null), 5000);
   };
@@ -830,7 +842,7 @@ export default function Creator() {
     }
     setLocalSession(null);
     setShowDraftPrompt(false);
-    showSessionRecovered();
+    showSessionRecovered(session.scrollY);
     return true;
   };
   const startLocalResume = (session: EditSession) => {
@@ -1034,7 +1046,7 @@ export default function Creator() {
             await restoreLocalDesign(local);
             setCurrentStep(local.step);
             serverSavedAtRef.current = local.serverSavedAt;
-            showSessionRecovered();
+            showSessionRecovered(local.scrollY);
           } else {
             restoreDesignToState(buildDesignDataFromOrder(order, detectedType), order.product, detectedType);
             serverSavedAtRef.current = Date.parse(order.updatedAt) || null;
@@ -1426,6 +1438,8 @@ export default function Creator() {
   // (PWA en segundo plano) se llevaba consigo todas las blob: URLs.
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasUnsavedChangesRef = useRef(false);
+  /** Primer cambio aún sin autoguardar (ver autosaveDelay). */
+  const firstPendingChangeRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (currentStep !== 'organize' || !user) return;
@@ -1435,10 +1449,13 @@ export default function Creator() {
 
     hasUnsavedChangesRef.current = true;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    const now = Date.now();
+    firstPendingChangeRef.current ??= now;
     autoSaveTimerRef.current = setTimeout(() => {
       hasUnsavedChangesRef.current = false;
+      firstPendingChangeRef.current = null;
       autoSaveDraftSilently(undefined, { silentUi: true });
-    }, 20000);
+    }, autosaveDelay(firstPendingChangeRef.current, now));
 
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
@@ -1452,6 +1469,7 @@ export default function Creator() {
       if (!hasUnsavedChangesRef.current) return;
       if (currentStep !== 'organize' || !user || editingPaidOrderId) return;
       hasUnsavedChangesRef.current = false;
+      firstPendingChangeRef.current = null;
       autoSaveDraftSilently(undefined, { silentUi: true });
     };
     document.addEventListener('visibilitychange', onHide);
@@ -1880,6 +1898,8 @@ export default function Creator() {
         onStartNew={handleStartNew}
         onDeleteDraft={handleDeleteDraftFromModal}
       />
+
+      <LeaveEditorPrompt isEditing={isEditingNow} keepsCopy={!!user && !adminEdit} />
 
       {localSession && !customization && !calendarCustomization && (
         <ResumeEditingBanner

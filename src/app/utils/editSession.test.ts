@@ -14,7 +14,7 @@ vi.mock('./photoStore', () => ({
 }));
 
 import {
-  clearEditSession, decideResume, canResumeAssist, assistSessionUid, loadEditSession, markEditing, relinkDesign, reviveEditSession,
+  clearEditSession, decideResume, canResumeAssist, assistSessionUid, autosaveDelay, loadEditSession, markEditing, relinkDesign, reviveEditSession,
   saveEditSession, unmarkEditing, wasReloadedWhileEditing, type EditSession, type SessionDesign,
 } from './editSession';
 import { __resetUploadLedgerMemory, registerPhotoSignature, signatureForUrl } from './uploadLedger';
@@ -166,6 +166,15 @@ it('relinkDesign no modifica el diseño original', () => {
   const d = design([['blob:a']]);
   relinkDesign(d, new Map([['blob:a', 'blob:z']]));
   expect(d.photos).toEqual([['blob:a']]);
+});
+
+describe('autosaveDelay', () => {
+  it('espera 20 s de calma, pero no más de un minuto desde el primer cambio', () => {
+    expect(autosaveDelay(0, 0)).toBe(20_000);
+    expect(autosaveDelay(0, 30_000)).toBe(20_000);
+    expect(autosaveDelay(0, 50_000)).toBe(10_000);
+    expect(autosaveDelay(0, 90_000)).toBe(0);
+  });
 });
 
 describe('asistencia del equipo', () => {
