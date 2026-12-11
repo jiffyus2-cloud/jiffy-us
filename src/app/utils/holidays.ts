@@ -117,7 +117,10 @@ export interface HolidayCountry {
 type HolidaysLib = typeof import('date-holidays');
 let libPromise: Promise<HolidaysLib['default']> | null = null;
 const loadLib = () => {
-  libPromise ??= import('date-holidays').then(m => m.default);
+  libPromise ??= import('date-holidays').then(m => m.default).catch(error => {
+    libPromise = null; // un fallo de red no debe quedar guardado para siempre
+    throw error;
+  });
   return libPromise;
 };
 
