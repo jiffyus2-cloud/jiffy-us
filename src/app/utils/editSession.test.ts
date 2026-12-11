@@ -14,7 +14,7 @@ vi.mock('./photoStore', () => ({
 }));
 
 import {
-  clearEditSession, decideResume, loadEditSession, markEditing, relinkDesign, reviveEditSession,
+  clearEditSession, decideResume, canResumeAssist, assistSessionUid, loadEditSession, markEditing, relinkDesign, reviveEditSession,
   saveEditSession, unmarkEditing, wasReloadedWhileEditing, type EditSession, type SessionDesign,
 } from './editSession';
 import { __resetUploadLedgerMemory, registerPhotoSignature, signatureForUrl } from './uploadLedger';
@@ -166,4 +166,22 @@ it('relinkDesign no modifica el diseño original', () => {
   const d = design([['blob:a']]);
   relinkDesign(d, new Map([['blob:a', 'blob:z']]));
   expect(d.photos).toEqual([['blob:a']]);
+});
+
+describe('asistencia del equipo', () => {
+  const saved = Date.parse('2026-12-10T12:00:00Z');
+  const pending = () => session({ dirty: true, orderId: null, paidOrderId: 'p1', serverSavedAt: saved });
+
+  it('retoma los cambios pendientes de ese pedido', () => {
+    expect(canResumeAssist(pending(), { id: 'p1', updatedAt: '2026-12-10T12:00:00Z' })).toBe(true);
+  });
+  it('no los retoma en otro pedido, sin cambios, sin sesión o si el cliente guardó después', () => {
+    expect(canResumeAssist(pending(), { id: 'p2' })).toBe(false);
+    expect(canResumeAssist({ ...pending(), dirty: false }, { id: 'p1' })).toBe(false);
+    expect(canResumeAssist(null, { id: 'p1' })).toBe(false);
+    expect(canResumeAssist(pending(), { id: 'p1', updatedAt: '2026-12-10T13:00:00Z' })).toBe(false);
+  });
+  it('no comparte sitio con el diseño propio de la misma cuenta', () => {
+    expect(assistSessionUid('u1')).not.toBe('u1');
+  });
 });

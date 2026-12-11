@@ -111,6 +111,22 @@ export function decideResume(
   return 'local';
 }
 
+/**
+ * El equipo edita el pedido de un cliente: su sesión va aparte, para no
+ * mezclarse con un diseño propio de esa misma cuenta.
+ */
+export const assistSessionUid = (uid: string) => `${uid}#assist`;
+
+/**
+ * ¿Se retoma la copia local de una asistencia tras recargarse la página? Solo
+ * si es ese pedido, quedaban cambios y el cliente no lo guardó entre tanto.
+ */
+export function canResumeAssist(session: EditSession | null, order: { id: string; updatedAt?: string }): session is EditSession {
+  if (!session?.dirty || (session.paidOrderId || session.orderId) !== order.id) return false;
+  const serverTime = order.updatedAt ? Date.parse(order.updatedAt) : NaN;
+  return !Number.isFinite(serverTime) || serverTime <= (session.serverSavedAt ?? 0) + CLOCK_SKEW_MS;
+}
+
 // ── Almacenamiento ──────────────────────────────────────────────────────────
 
 const sessionKey = (uid: string) => `editing:${uid}`;

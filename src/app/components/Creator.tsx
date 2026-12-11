@@ -19,8 +19,9 @@ import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
 import { getDraft, putDraft, deleteDraft } from '../utils/draftDb';
-import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
+import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, assistSessionUid, canResumeAssist, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
 import ResumeEditingBanner from './ResumeEditingBanner';
+import { useFileDrop } from '../hooks/useFileDrop';
 import { createSaveQueue, withTimeout, isDefinitelyOffline, SaveTimeoutError, SaveCancelledError, type SaveTaskContext, type EnqueueOptions } from '../utils/saveQueue';
 
 /** Tiempo máximo sin avance (ninguna foto subida) antes de abandonar un guardado. */
@@ -644,11 +645,18 @@ export default function Creator() {
   const sessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasUnsavedWork = () => designVersionRef.current !== savedVersionRef.current;
 
+  /** Dueño de la sesión en el dispositivo; la asistencia del equipo va aparte. */
+  const sessionUid = () => {
+    const uid = designRef.current.uid;
+    return uid && adminEditRef.current ? assistSessionUid(uid) : uid;
+  };
+
   const writeEditSession = () => {
     if (sessionTimerRef.current) { clearTimeout(sessionTimerRef.current); sessionTimerRef.current = null; }
     const d = designRef.current;
     const isCalendar = d.selectedProduct === 'calendar';
-    if (!d.uid || finishedRef.current || adminEditRef.current) return;
+    const uid = sessionUid();
+    if (!d.uid || !uid || finishedRef.current) return;
     if (d.selectedProduct !== 'album' && !isCalendar) return;
     if (d.currentStep !== 'customization' && d.currentStep !== 'organize') return;
     const custom = isCalendar
@@ -660,7 +668,7 @@ export default function Creator() {
     const orderId = activeDraftIdRef.current || resumingOrderId;
     void saveEditSession({
       id: sessionIdRef.current,
-      uid: d.uid,
+      uid,
       productType: d.selectedProduct,
       product: isCalendar ? d.selectedCalendar : d.selectedAlbum,
       step: d.currentStep,
@@ -698,7 +706,7 @@ export default function Creator() {
       return;
     }
     // El cliente ya salió del editor y el guardado terminó después.
-    const uid = designRef.current.uid;
+    const uid = sessionUid();
     if (uid && !hasUnsavedWork()) void clearEditSession(uid, sessionIdRef.current);
     else designRef.current.uploadedUrlMap = { ...designRef.current.uploadedUrlMap, ...newUrls };
   };
@@ -741,8 +749,9 @@ export default function Creator() {
       window.removeEventListener('beforeunload', onBeforeUnload);
       // Salida normal del editor (no una recarga: ahí este código no corre).
       mountedRef.current = false;
-      const uid = designRef.current.uid;
-      if (uid && (finishedRef.current || !hasUnsavedWork())) {
+      // La asistencia solo se retoma tras una recarga: salir del pedido la cierra.
+      const uid = sessionUid();
+      if (uid && (finishedRef.current || adminEditRef.current || !hasUnsavedWork())) {
         if (sessionTimerRef.current) clearTimeout(sessionTimerRef.current);
         void clearEditSession(uid, sessionIdRef.current);
       } else {
@@ -751,6 +760,9 @@ export default function Creator() {
       unmarkEditing();
     };
   }, []);
+
+  // Fotos soltadas fuera de una zona que las reciba: que Chrome no las abra.
+  useFileDrop(null);
 
   // «Tirar para recargar» y el gesto lateral de «atrás» se disparan sin querer
   // al arrastrar fotos o subir hasta el principio del álbum (ver theme.css).
@@ -769,6 +781,19 @@ export default function Creator() {
   };
   const localHandledRef = useRef(false);
   const resumingLocalRef = useRef<Promise<boolean> | null>(null);
+
+  const restoreLocalDesign = async (session: EditSession) => {
+    const { design, uploadedUrlMap: urlMap } = await reviveEditSession(session);
+    const fileSignatures = session.productType === 'album'
+      ? (design.photos as string[][]).map(page => page.map(url => signatureForUrl(url) ?? (isLocalPhotoUrl(url) ? '' : url)))
+      : [];
+    restoreDesignToState({ ...design, fileSignatures, uploadedUrlMap: urlMap }, session.product, session.productType);
+    cleanLoadRef.current = !session.dirty;
+  };
+  const showSessionRecovered = () => {
+    setAutoSaveBanner({ text: t('creator.sessionRecovered'), tone: 'ok' });
+    setTimeout(() => setAutoSaveBanner(null), 5000);
+  };
 
   /** Vuelve a abrir el editor tal como estaba. `false` si esa sesión ya no vale. */
   const resumeLocalSession = async (session: EditSession): Promise<boolean> => {
@@ -791,12 +816,7 @@ export default function Creator() {
     if (decision === 'server') {
       restoreDesignToState(buildDesignDataFromOrder(order, session.productType), order.product, session.productType);
     } else {
-      const { design, uploadedUrlMap: urlMap } = await reviveEditSession(session);
-      const fileSignatures = session.productType === 'album'
-        ? (design.photos as string[][]).map(page => page.map(url => signatureForUrl(url) ?? (isLocalPhotoUrl(url) ? '' : url)))
-        : [];
-      restoreDesignToState({ ...design, fileSignatures, uploadedUrlMap: urlMap }, session.product, session.productType);
-      cleanLoadRef.current = !session.dirty;
+      await restoreLocalDesign(session);
     }
     setCurrentStep(session.step);
     serverSavedAtRef.current = session.serverSavedAt;
@@ -810,8 +830,7 @@ export default function Creator() {
     }
     setLocalSession(null);
     setShowDraftPrompt(false);
-    setAutoSaveBanner({ text: t('creator.sessionRecovered'), tone: 'ok' });
-    setTimeout(() => setAutoSaveBanner(null), 5000);
+    showSessionRecovered();
     return true;
   };
   const startLocalResume = (session: EditSession) => {
@@ -1007,7 +1026,19 @@ export default function Creator() {
           setAdminEdit(ctx);
 
           const detectedType = detectProductType(order);
-          restoreDesignToState(buildDesignDataFromOrder(order, detectedType), order.product, detectedType);
+          // Si la página se recargó a mitad de la asistencia, lo último está aquí y
+          // no en el servidor (un pedido pagado ni siquiera se autoguarda).
+          const local = await loadEditSession(assistSessionUid(user.uid));
+          if (cancelled) return;
+          if (canResumeAssist(local, order) && wasReloadedWhileEditing(location.key, local.id)) {
+            await restoreLocalDesign(local);
+            setCurrentStep(local.step);
+            serverSavedAtRef.current = local.serverSavedAt;
+            showSessionRecovered();
+          } else {
+            restoreDesignToState(buildDesignDataFromOrder(order, detectedType), order.product, detectedType);
+            serverSavedAtRef.current = Date.parse(order.updatedAt) || null;
+          }
           if (isPaid) {
             // Mismo camino que cuando el cliente edita su pedido pagado: sin
             // autoguardado (que lo volvería borrador) y con páginas bloqueadas.

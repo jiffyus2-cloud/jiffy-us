@@ -8,6 +8,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { RichText } from './ui/RichText';
 import { CalendarCustomizationOptions } from './CalendarCustomization';
 import PreviewImageCropper from './PreviewImageCropper';
+import { useFileDrop } from '../hooks/useFileDrop';
 import PhotoThumb from './PhotoThumb';
 import CropModal from './CropModal';
 import { convertPhotoFile, PHOTO_ACCEPT } from '../utils/imageUtils';
@@ -514,6 +515,8 @@ export default function CalendarOrganizer({
       </div>
     </div>
   );
+
+  useFileDrop(step === 'upload' && !isValidating && !isProcessingFiles && !photoChoice ? files => void addBatchFiles(files) : null);
 
   if (step === 'upload') {
     return (
