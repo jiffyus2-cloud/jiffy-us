@@ -34,6 +34,12 @@ import landingAlbum from '../../assets/IMG_8973.jpg';
 // Organizador de fotos
 import organizerMascot from '../../assets/Jiffy2.png';
 
+// Detalle del calendario: las cuatro fotos que sustituyeron a los diagramas de meses
+import calendario1 from '../../assets/Calendarios/calendario-1.webp';
+import calendario2 from '../../assets/Calendarios/calendario-2.webp';
+import calendario3 from '../../assets/Calendarios/calendario-3.webp';
+import calendario4 from '../../assets/Calendarios/calendario-4.webp';
+
 // Galería de clientes del modal de detalle de producto (carpeta completa)
 const clientesGlob = import.meta.glob('../../assets/Clientes/*.{jpg,jpeg,png,webp,JPG,JPEG,PNG,WEBP}', { eager: true });
 
@@ -131,7 +137,12 @@ export const CAROUSEL_SPEC: ImageSpec = {
 };
 
 /** Grupos con los que se ordena el panel de administración. */
-export type SystemImageGroup = 'Portada' | 'Productos en la portada' | 'Creador' | 'Galerías de muestra';
+export type SystemImageGroup =
+  | 'Portada'
+  | 'Productos en la portada'
+  | 'Creador'
+  | 'Detalle del calendario'
+  | 'Galerías de muestra';
 
 export interface SystemImageSlot {
   /** Clave estable: es la que se guarda en Firestore, no se debe renombrar. */
@@ -242,6 +253,28 @@ const GALLERY_SPEC: ImageSpec = {
   },
 };
 
+const CALENDAR_PREVIEW_SPEC: ImageSpec = {
+  size: '1200 × 1600 px (3:4, vertical), JPG o WEBP.',
+  safeZone:
+    'Se recorta a un rectángulo vertical 3:4 (cuatro en fila en escritorio, dos por fila en ' +
+    'móvil): centra el calendario y deja aire alrededor. Una foto apaisada pierde los lados.',
+  diagram: {
+    aspect: 3 / 4,
+    safe: CENTERED_SAFE,
+    caption: 'Vertical; los bordes se recortan',
+  },
+};
+
+/** Las cuatro fotos de la vista previa del calendario, en orden. */
+const CALENDAR_PREVIEW_DEFAULTS = [calendario1, calendario2, calendario3, calendario4];
+
+export const CALENDAR_PREVIEW_SLOT_IDS = [
+  'calendar.preview.1',
+  'calendar.preview.2',
+  'calendar.preview.3',
+  'calendar.preview.4',
+] as const;
+
 export const SYSTEM_IMAGE_SLOTS = [
   {
     id: 'landing.product.album',
@@ -297,6 +330,42 @@ export const SYSTEM_IMAGE_SLOTS = [
     aspect: '1 / 1',
     defaultUrl: organizerMascot,
     spec: MASCOT_SPEC,
+  },
+  {
+    id: 'calendar.preview.1',
+    group: 'Detalle del calendario',
+    label: 'Foto 1 del calendario',
+    hint: 'Foto 1 de 4 en la vista previa del detalle del calendario.',
+    aspect: '3 / 4',
+    defaultUrl: CALENDAR_PREVIEW_DEFAULTS[0],
+    spec: CALENDAR_PREVIEW_SPEC,
+  },
+  {
+    id: 'calendar.preview.2',
+    group: 'Detalle del calendario',
+    label: 'Foto 2 del calendario',
+    hint: 'Foto 2 de 4 en la vista previa del detalle del calendario.',
+    aspect: '3 / 4',
+    defaultUrl: CALENDAR_PREVIEW_DEFAULTS[1],
+    spec: CALENDAR_PREVIEW_SPEC,
+  },
+  {
+    id: 'calendar.preview.3',
+    group: 'Detalle del calendario',
+    label: 'Foto 3 del calendario',
+    hint: 'Foto 3 de 4 en la vista previa del detalle del calendario.',
+    aspect: '3 / 4',
+    defaultUrl: CALENDAR_PREVIEW_DEFAULTS[2],
+    spec: CALENDAR_PREVIEW_SPEC,
+  },
+  {
+    id: 'calendar.preview.4',
+    group: 'Detalle del calendario',
+    label: 'Foto 4 del calendario',
+    hint: 'Foto 4 de 4 en la vista previa del detalle del calendario.',
+    aspect: '3 / 4',
+    defaultUrl: CALENDAR_PREVIEW_DEFAULTS[3],
+    spec: CALENDAR_PREVIEW_SPEC,
   },
 ] as const satisfies readonly SystemImageSlot[];
 
@@ -357,6 +426,7 @@ export const SYSTEM_IMAGE_GROUPS: SystemImageGroup[] = [
   'Portada',
   'Productos en la portada',
   'Creador',
+  'Detalle del calendario',
   'Galerías de muestra',
 ];
 

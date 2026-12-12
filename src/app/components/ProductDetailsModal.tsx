@@ -3,11 +3,10 @@ import { useNavigate } from 'react-router';
 import { ProductType, SHOW_CUSTOM_ALBUM } from './ProductSelection';
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { getColombianHolidays, isHoliday } from '../utils/holidays';
 
 // Las carpetas de muestras viven en el catálogo de imágenes del sistema, para que
 // se puedan añadir, quitar y reordenar desde el panel de administración.
-import { useSystemGallery, useSystemImages } from '../context/SystemImagesContext';
+import { useSystemGallery, useSystemImage, useSystemImages } from '../context/SystemImagesContext';
 import StoreImage from './ui/StoreImage';
 
 interface ProductDetailsModalProps {
@@ -23,10 +22,6 @@ interface ProductDetailsModalProps {
   showCustomAlbumNote?: boolean;
 }
 
-const MONTHS_ES = [
-  'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
-  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
-];
 
 // --- MINI COMPONENTE PARA EL CARRUSEL DE ESTILOS ---
 const StyleCarouselCard = ({ style, noImagesLabel, loading }: { style: any; noImagesLabel: string; loading: boolean }) => {
@@ -124,6 +119,13 @@ export default function ProductDetailsModal({ isOpen, onClose, productType, onCo
   // Hasta que Firestore dice qué imágenes tocan, las galerías llegan vacías:
   // se pintan huecos con el logo de espera en vez de «Sin imágenes».
   const { loaded: imagesLoaded } = useSystemImages();
+  // Vista previa del calendario: cuatro fotos reales, cambiables desde el panel.
+  const calendarPreviewImages = [
+    useSystemImage('calendar.preview.1'),
+    useSystemImage('calendar.preview.2'),
+    useSystemImage('calendar.preview.3'),
+    useSystemImage('calendar.preview.4'),
+  ];
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [isSpecsOpen, setIsSpecsOpen] = useState(false);
   const [sizePreviewImage, setSizePreviewImage] = useState<string | null>(null);
@@ -170,66 +172,26 @@ export default function ProductDetailsModal({ isOpen, onClose, productType, onCo
     navigate('/create', { state: { startProduct: product } });
   };
 
-  const CalendarPreview = useMemo(() => {
-    const year = 2026; 
-    const holidays = getColombianHolidays(year);
-
-    const generateCalendarGrid = (year: number, monthIndex: number) => {
-        const date = new Date(year, monthIndex, 1);
-        const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
-        const firstDayOfWeek = date.getDay();
-        const days = [];
-        for (let i = 0; i < firstDayOfWeek; i++) days.push(null);
-        for (let day = 1; day <= daysInMonth; day++) days.push(day);
-        return days;
-    };
-
-    return (
-        <div className="animate-in fade-in duration-500">
-            <h3 className="text-2xl font-bold mb-6">{t('calendar.preview')}</h3>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-                {MONTHS_ES.slice(0, 3).map((month, index) => (
-                    <div key={index} className="space-y-3">
-                        <p className="text-xs font-bold text-gray-400 uppercase tracking-widest text-center">{month} {year}</p>
-                        <div
-                            className="bg-white rounded-xl shadow-lg border border-gray-100 overflow-hidden mx-auto"
-                            style={{ aspectRatio: '21/28' }}
-                        >
-                            <div className="flex h-full flex-col">
-                                <div className="bg-gray-100 relative h-1/2 border-b border-gray-200 flex items-center justify-center">
-                                    <ImageIcon className="w-12 h-12 text-gray-300" />
-                                </div>
-                                <div className="p-4 flex flex-col justify-center bg-white flex-1">
-                                    <div className="text-center mb-2">
-                                        <span className="text-sm font-bold text-gray-900">{month}</span>
-                                    </div>
-                                    <div className="grid grid-cols-7 gap-1">
-                                        {['D', 'L', 'M', 'M', 'J', 'V', 'S'].map((day, i) => (
-                                            <div key={i} className="text-center text-[8px] font-bold text-gray-400">{day}</div>
-                                        ))}
-                                        {generateCalendarGrid(year, index).map((day, i) => {
-                                            if (!day) return <div key={i} className="aspect-square" />;
-                                            const date = new Date(year, index, day);
-                                            const holiday = isHoliday(date, holidays);
-                                            return (
-                                                <div
-                                                    key={i}
-                                                    className={`aspect-square flex items-center justify-center text-[9px] rounded ${holiday ? 'bg-red-50 text-red-600 font-bold' : 'bg-gray-50 text-gray-700'}`}
-                                                >
-                                                    {day}
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                ))}
-            </div>
-        </div>
-    );
-  }, [t]);
+  const CalendarPreview = (
+    <div className="animate-in fade-in duration-500">
+      <h3 className="text-xl md:text-2xl font-bold mb-4 md:mb-6">{t('calendar.preview')}</h3>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 md:gap-4">
+        {calendarPreviewImages.map((image, index) => (
+          <div
+            key={index}
+            className="relative aspect-[3/4] rounded-xl md:rounded-2xl overflow-hidden shadow-sm hover:shadow-2xl transition-all duration-500 cursor-pointer group bg-gray-100"
+            onClick={() => image && setSelectedImage(image)}
+          >
+            <StoreImage
+              src={image}
+              alt={`${t('product.calendar')} ${index + 1}`}
+              className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700"
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 
   const getProductData = () => {
     switch (productType) {

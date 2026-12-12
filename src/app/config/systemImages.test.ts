@@ -41,7 +41,14 @@ describe('catálogo de imágenes del sistema', () => {
     }
     // Las que siguen en uso en la tienda no se pueden perder por accidente.
     const withOriginal = SYSTEM_IMAGE_SLOTS.filter(slot => slot.defaultUrl !== '').map(slot => slot.id);
-    expect(withOriginal).toEqual(['landing.product.album', 'organizer.upload.mascot']);
+    expect(withOriginal).toEqual([
+      'landing.product.album',
+      'organizer.upload.mascot',
+      'calendar.preview.1',
+      'calendar.preview.2',
+      'calendar.preview.3',
+      'calendar.preview.4',
+    ]);
   });
 
   it('las galerías arrancan con referencias del bundle, no con URLs con hash', () => {
