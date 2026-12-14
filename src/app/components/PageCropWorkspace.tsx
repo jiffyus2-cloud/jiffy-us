@@ -420,6 +420,41 @@ export default function PageCropWorkspace({
   };
 
   const selCrop = selected !== null ? displayCrop(selected) : null;
+
+  // ── Slider de zoom: escala logarítmica (cada tramo del recorrido es el mismo
+  // «salto» de zoom). Mientras se arrastra va como borrador; al soltar se
+  // guarda una sola entrada de deshacer. Con «Todas juntas» las demás fotos
+  // se escalan en la misma proporción, igual que con la rueda o el pellizco.
+  const sliderMin = Math.log(Math.min(selMinZoom, 1));
+  const sliderMax = Math.log(MAX_ZOOM);
+  const slideZoom = (logZ: number) => {
+    if (selected === null) return;
+    const base = currentCrop(selected);
+    const target = setCropZoom(base, Math.exp(logZ), getGeom(selected));
+    const ratio = target.zoom / base.zoom;
+    const next: CropMap = {};
+    for (const t of targetsFor(selected)) {
+      next[t] = t === selected ? target : scaleCropZoom(currentCrop(t), ratio, getGeom(t));
+    }
+    updateDraft(next);
+    scheduleCommit();
+  };
+
+  // ── Slider de rotación: −180° a 180°, se «imanta» a 0° y ±90° cerca de ellos.
+  // Mueve todas las fotos afectadas el mismo número de grados.
+  const normDeg = (r: number) => { const n = ((r + 180) % 360 + 360) % 360 - 180; return n === -180 ? 180 : n; };
+  const slideRotation = (deg: number) => {
+    if (selected === null) return;
+    let target = deg;
+    for (const snap of [-180, -90, 0, 90, 180]) if (Math.abs(deg - snap) <= 2) target = snap;
+    const delta = target - normDeg(currentCrop(selected).rotation);
+    if (delta === 0) return;
+    const next: CropMap = {};
+    for (const t of targetsFor(selected)) { const c = currentCrop(t); next[t] = { ...c, rotation: c.rotation + delta }; }
+    updateDraft(next);
+    scheduleCommit();
+  };
+
   const selIsModified = selected !== null && targetsFor(selected).some(t => !cropsEqual(displayCrop(t), DEFAULT_EDIT_CROP));
 
   const hasPhotos = photoIndexes.length > 0;
@@ -740,6 +775,52 @@ export default function PageCropWorkspace({
                 </>
               )}
             </div>
+          </div>
+          {/* Fila 3: slider de zoom */}
+          <div className="mt-1 flex items-center gap-2 px-1">
+            <ZoomOut className="w-3.5 h-3.5 shrink-0 text-gray-400" aria-hidden />
+            <input
+              type="range"
+              min={sliderMin}
+              max={sliderMax}
+              step={0.001}
+              value={selCrop ? Math.log(Math.max(selCrop.zoom, Math.exp(sliderMin))) : 0}
+              disabled={noSel}
+              onChange={e => slideZoom(Number(e.target.value))}
+              onPointerUp={commitNow}
+              onKeyUp={commitNow}
+              onBlur={commitNow}
+              className="flex-1 min-w-0 h-1.5 cursor-pointer accent-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
+              aria-label="Zoom"
+              aria-valuetext={selCrop ? `${Math.round(selCrop.zoom * 100)} %` : undefined}
+            />
+            <ZoomIn className="w-3.5 h-3.5 shrink-0 text-gray-400" aria-hidden />
+            <span className="w-10 shrink-0 text-right text-[11px] font-bold tabular-nums text-gray-600">
+              {selCrop ? `${Math.round(selCrop.zoom * 100)}%` : '—'}
+            </span>
+          </div>
+          {/* Fila 4: slider de rotación */}
+          <div className="mt-1 flex items-center gap-2 px-1">
+            <RotateCcw className="w-3.5 h-3.5 shrink-0 text-gray-400" aria-hidden />
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={selCrop ? Math.round(normDeg(selCrop.rotation)) : 0}
+              disabled={noSel}
+              onChange={e => slideRotation(Number(e.target.value))}
+              onPointerUp={commitNow}
+              onKeyUp={commitNow}
+              onBlur={commitNow}
+              className="flex-1 min-w-0 h-1.5 cursor-pointer accent-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
+              aria-label="Rotación"
+              aria-valuetext={selCrop ? `${Math.round(normDeg(selCrop.rotation))} grados` : undefined}
+            />
+            <RotateCw className="w-3.5 h-3.5 shrink-0 text-gray-400" aria-hidden />
+            <span className="w-10 shrink-0 text-right text-[11px] font-bold tabular-nums text-gray-600">
+              {selCrop ? `${Math.round(normDeg(selCrop.rotation))}°` : '—'}
+            </span>
           </div>
           <p className="mt-0.5 px-1 text-[10px] leading-snug text-gray-400 truncate">
             Arrastra para encuadrar · pellizca o usa la rueda para el zoom · flechas para afinar

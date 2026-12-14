@@ -360,17 +360,14 @@ export default function PhotoOrganizer({
   const [editingPageIndex, setEditingPageIndex] = useState<number | null>(null);
   
   const [advancedSettingsModal, setAdvancedSettingsModal] = useState<number | null>(null);
-  // Editor de página 2.0: el menú de diseño (elementos, estilo, huecos) va
-  // plegado por defecto para dejarle el espacio al encuadre; se recuerda.
-  // Editor de página: arrastrar una foto la cambia de lugar («arrange») o
-  // mueve su encuadre y zoom («crop»). Se recuerda la última elección.
-  const [pageEditMode, setPageEditModeState] = useState<PageEditMode>(() => {
-    try { return localStorage.getItem('pageEditor.mode') === 'arrange' ? 'arrange' : 'crop'; } catch { return 'crop'; }
-  });
-  const setPageEditMode = (m: PageEditMode) => {
-    setPageEditModeState(m);
-    try { localStorage.setItem('pageEditor.mode', m); } catch { /* modo privado */ }
-  };
+  // Editor de página: arrastrar una foto la cambia de lugar («arrange», Diseño)
+  // o mueve su encuadre y zoom («crop», Encuadrar). Cada vez que se abre el
+  // editor empieza en Diseño; al pasar de página dentro de él se conserva.
+  const [pageEditMode, setPageEditMode] = useState<PageEditMode>('arrange');
+  const pageEditorOpen = advancedSettingsModal !== null;
+  useEffect(() => {
+    if (pageEditorOpen) setPageEditMode('arrange');
+  }, [pageEditorOpen]);
   const [cropModalData, setCropModalData] = useState<{ pageIndex: number, photoIndex: number, aspectRatio: number } | null>(null);
   const [isPreparingAlbum, setIsPreparingAlbum] = useState(false);
   const [editingTextSlot, setEditingTextSlot] = useState<{ pageIndex: number, photoIndex: number } | null>(null);
