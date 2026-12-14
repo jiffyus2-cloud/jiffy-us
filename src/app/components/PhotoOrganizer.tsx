@@ -61,11 +61,11 @@ import { normalizeMarks, MARK_BOLD, MARK_ITALIC } from '../utils/textMarks';
 import { StyledTextEditor, StyledTextRuns, type StyledTextEditorHandle } from './StyledTextEditor';
 import { RichText } from './ui/RichText';
 import {
-  Upload, X, ChevronUp, ChevronDown, Plus, Trash2,
+  Upload, X, Plus, Trash2,
   Image as ImageIcon, Grid3x3, Edit3, HelpCircle,
   Layers, Type, ALargeSmall, Settings, Pencil, Crop as CropIcon,
   AlertCircle, Loader2, Cloud, AlignLeft, AlignCenter, AlignRight, AlignJustify, Shuffle, Bold, Italic,
-  ArrowLeftRight, Info, ListChecks, Check,
+  ArrowLeftRight, Info, ListChecks, Check, ChevronLeft, ChevronRight, LayoutGrid,
 } from 'lucide-react';
 import {
   getAllowedPhotosPerPage,
@@ -96,6 +96,7 @@ import { getAlbumPrice } from '../utils/albumPricing';
 import type { CustomizationOptions } from './AlbumCustomization';
 import PreviewImageCropper from './PreviewImageCropper';
 import CropModal from './CropModal';
+import PageCropWorkspace, { type PageEditMode } from './PageCropWorkspace';
 import PhotoThumb from './PhotoThumb';
 import { useFileDrop } from '../hooks/useFileDrop';
 import { Switch } from './ui/switch';
@@ -217,8 +218,11 @@ const AlbumEditorPhotoSlot: React.FC<{
   t: (key: string) => string;
   /** Proporción ancho/alto real del marco, para saber cuánto texto cabe. */
   textAspect?: number;
+  /** Dentro del editor de página: el texto se arrastra desde todo el marco y
+   *  se borra soltándolo en la zona roja (sin botón de caneca). */
+  inPageEditor?: boolean;
 }> = ({
-  textAspect = 1,
+  textAspect = 1, inPageEditor = false,
   photo, textBox, crop, pageIndex, photoIndex, photoCount, editingPageIndex,
   isDragging, isDragTarget, onDragStart,
   handleRemovePhotoFromPage, setEditingTextSlot,
@@ -278,9 +282,13 @@ const AlbumEditorPhotoSlot: React.FC<{
           )}
         </>
       ) : textBox ? (
-        <div className="w-full h-full flex flex-col items-center justify-center bg-white relative" style={{ containerType: 'inline-size' }}>
+        <div
+          className="w-full h-full flex flex-col items-center justify-center bg-white relative"
+          onPointerDown={isEditing && inPageEditor ? e => onDragStart(pageIndex, photoIndex, e) : undefined}
+          style={{ containerType: 'inline-size', ...(isEditing && inPageEditor ? { touchAction: 'none', userSelect: 'none', cursor: 'move' } : {}) }}
+        >
           <div
-            onPointerDown={isEditing ? e => onDragStart(pageIndex, photoIndex, e) : undefined}
+            onPointerDown={isEditing && !inPageEditor ? e => onDragStart(pageIndex, photoIndex, e) : undefined}
             style={{
               width: '90%',
               fontSize: `${getEffectiveFontSize(textBox.fontSize || 24, textBox.text || '', textBox.overflowMode || 'limit', { aspect: textAspect, fontFamily: textBox.fontFamily, marks: textBox.marks }) * 0.25}cqi`,
@@ -290,7 +298,7 @@ const AlbumEditorPhotoSlot: React.FC<{
               wordBreak: 'break-word',
               whiteSpace: 'pre-wrap',
               lineHeight: '1.3',
-              ...(isEditing ? { touchAction: 'none', userSelect: 'none', cursor: 'grab' } : {})
+              ...(isEditing && !inPageEditor ? { touchAction: 'none', userSelect: 'none', cursor: 'grab' } : {})
             }}
           >
             {textBox.text ? <StyledTextRuns text={textBox.text} marks={textBox.marks} /> : t('organizer.addText') + '...'}
@@ -298,9 +306,9 @@ const AlbumEditorPhotoSlot: React.FC<{
           {isEditing && (
             <div className="absolute z-20 pointer-events-none bottom-1 sm:top-1 sm:bottom-auto left-0 right-0 sm:left-auto sm:right-1 flex flex-wrap justify-center sm:justify-end items-center sm:items-start gap-1.5 sm:gap-1 px-1 sm:px-0">
               {/* Grupo de acciones */}
-              <div className="flex gap-1 pointer-events-auto shrink-0">
+              <div className="flex gap-1 pointer-events-auto shrink-0" onPointerDown={e => e.stopPropagation()}>
                 <button onClick={() => setEditingTextSlot({ pageIndex, photoIndex })} className="p-2 sm:p-1.5 bg-white text-black hover:bg-gray-100 shadow-md rounded-full" title="Editar Texto"><Edit3 className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                <button onClick={() => handleRemoveTextBox(pageIndex, photoIndex)} className="p-2 sm:p-1.5 bg-red-500 text-white hover:bg-red-600 shadow-md rounded-full" title="Eliminar"><Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                {!inPageEditor && <button onClick={() => handleRemoveTextBox(pageIndex, photoIndex)} className="p-2 sm:p-1.5 bg-red-500 text-white hover:bg-red-600 shadow-md rounded-full" title="Eliminar"><Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>}
               </div>
             </div>
           )}
@@ -352,6 +360,17 @@ export default function PhotoOrganizer({
   const [editingPageIndex, setEditingPageIndex] = useState<number | null>(null);
   
   const [advancedSettingsModal, setAdvancedSettingsModal] = useState<number | null>(null);
+  // Editor de página 2.0: el menú de diseño (elementos, estilo, huecos) va
+  // plegado por defecto para dejarle el espacio al encuadre; se recuerda.
+  // Editor de página: arrastrar una foto la cambia de lugar («arrange») o
+  // mueve su encuadre y zoom («crop»). Se recuerda la última elección.
+  const [pageEditMode, setPageEditModeState] = useState<PageEditMode>(() => {
+    try { return localStorage.getItem('pageEditor.mode') === 'arrange' ? 'arrange' : 'crop'; } catch { return 'crop'; }
+  });
+  const setPageEditMode = (m: PageEditMode) => {
+    setPageEditModeState(m);
+    try { localStorage.setItem('pageEditor.mode', m); } catch { /* modo privado */ }
+  };
   const [cropModalData, setCropModalData] = useState<{ pageIndex: number, photoIndex: number, aspectRatio: number } | null>(null);
   const [isPreparingAlbum, setIsPreparingAlbum] = useState(false);
   const [editingTextSlot, setEditingTextSlot] = useState<{ pageIndex: number, photoIndex: number } | null>(null);
@@ -469,8 +488,8 @@ export default function PhotoOrganizer({
     });
   };
 
-  const dragStateRef = useRef<{ pageIndex: number; fromIndex: number; toIndex: number | null; overSendZone: boolean } | null>(null);
-  const [dragVisual, setDragVisual] = useState<{ pageIndex: number; fromIndex: number; toIndex: number | null; overSendZone: boolean } | null>(null);
+  const dragStateRef = useRef<{ pageIndex: number; fromIndex: number; toIndex: number | null; overTrash: boolean } | null>(null);
+  const [dragVisual, setDragVisual] = useState<{ pageIndex: number; fromIndex: number; toIndex: number | null; overTrash: boolean } | null>(null);
   // targetPage: segundo paso, elegir con qué foto de esa página intercambiar.
   // photoIndexes: envío de varias fotos a la vez (sin paso de intercambio).
   const [sendPhotoPicker, setSendPhotoPicker] = useState<{ pageIndex: number; photoIndex: number; targetPage?: number; photoIndexes?: number[] } | null>(null);
@@ -1799,15 +1818,16 @@ export default function PhotoOrganizer({
   const handleDragStart = useCallback((pageIndex: number, photoIndex: number, e: React.PointerEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    dragStateRef.current = { pageIndex, fromIndex: photoIndex, toIndex: null, overSendZone: false };
-    setDragVisual({ pageIndex, fromIndex: photoIndex, toIndex: null, overSendZone: false });
+    dragStateRef.current = { pageIndex, fromIndex: photoIndex, toIndex: null, overTrash: false };
+    setDragVisual({ pageIndex, fromIndex: photoIndex, toIndex: null, overTrash: false });
 
     const onMove = (ev: PointerEvent) => {
       const el = document.elementFromPoint(ev.clientX, ev.clientY);
-      const sendZone = el?.closest('[data-send-zone]');
-      if (sendZone) {
-        if (dragStateRef.current) { dragStateRef.current.toIndex = null; dragStateRef.current.overSendZone = true; }
-        setDragVisual(prev => prev ? { ...prev, toIndex: null, overSendZone: true } : null);
+      // Caneca del editor de página (modo Diseño): soltar ahí borra la foto.
+      const trashZone = el?.closest('[data-trash-zone]');
+      if (trashZone) {
+        if (dragStateRef.current) { dragStateRef.current.toIndex = null; dragStateRef.current.overTrash = true; }
+        setDragVisual(prev => prev ? { ...prev, toIndex: null, overTrash: true } : null);
         return;
       }
       const slot = el?.closest('[data-photo-slot]') as HTMLElement | null;
@@ -1815,13 +1835,13 @@ export default function PhotoOrganizer({
         const pIdx = parseInt(slot.dataset.pageIndex ?? '-1');
         const phIdx = parseInt(slot.dataset.photoIndex ?? '-1');
         if (pIdx === pageIndex && phIdx !== -1) {
-          if (dragStateRef.current) { dragStateRef.current.toIndex = phIdx; dragStateRef.current.overSendZone = false; }
-          setDragVisual(prev => prev ? { ...prev, toIndex: phIdx, overSendZone: false } : null);
+          if (dragStateRef.current) { dragStateRef.current.toIndex = phIdx; dragStateRef.current.overTrash = false; }
+          setDragVisual(prev => prev ? { ...prev, toIndex: phIdx, overTrash: false } : null);
         }
-      } else if (dragStateRef.current?.overSendZone) {
-        // Pointer left the send-zone without entering a slot — clear the flag.
-        dragStateRef.current.overSendZone = false;
-        setDragVisual(prev => prev ? { ...prev, overSendZone: false } : null);
+      } else if (dragStateRef.current?.overTrash) {
+        // Pointer left the trash zone without entering a slot — clear the flag.
+        dragStateRef.current.overTrash = false;
+        setDragVisual(prev => prev ? { ...prev, overTrash: false } : null);
       }
     };
 
@@ -1832,8 +1852,10 @@ export default function PhotoOrganizer({
       // (this is what caused the freeze reported after the previous attempt).
       try {
         const state = dragStateRef.current;
-        if (state?.overSendZone) {
-          setSendPhotoPicker({ pageIndex: state.pageIndex, photoIndex: state.fromIndex });
+        if (state?.overTrash) {
+          // Pide confirmación con el modal de siempre antes de borrar (foto o texto).
+          if (photos[state.pageIndex]?.[state.fromIndex]) handleRemovePhotoFromPage(state.pageIndex, state.fromIndex);
+          else if (textBoxSlots[state.pageIndex]?.[state.fromIndex]) handleRemoveTextBox(state.pageIndex, state.fromIndex);
         } else if (state && state.toIndex !== null && state.toIndex !== state.fromIndex) {
           handleSwapPhotosOnPage(state.pageIndex, state.fromIndex, state.toIndex);
         }
@@ -2332,6 +2354,26 @@ export default function PhotoOrganizer({
     );
   };
 
+  // Editor de página 2.0: escribe de una vez los recortes que cambiaron en la
+  // página. Lee los recortes por ref porque el lienzo puede guardar al
+  // desmontarse (cerrar / cambiar de página), con un render ya viejo.
+  const photoCropsRef = useRef(photoCrops);
+  photoCropsRef.current = photoCrops;
+  const commitPageCrops = (pageIndex: number, updates: Record<number, { x: number; y: number; zoom: number; rotation: number }>) => {
+    const next = { ...photoCropsRef.current };
+    for (const [photoIndex, crop] of Object.entries(updates)) next[`${pageIndex}-${photoIndex}`] = crop;
+    photoCropsRef.current = next;
+    onPhotoCropsChange(next);
+  };
+
+  /** Pasar a otra página sin cerrar el editor. */
+  const goToEditorPage = (target: number) => {
+    if (target < 0 || target >= safePhotos.length) return;
+    setSendPhotoPicker(null);
+    setAdvancedSettingsModal(target);
+    setEditingPageIndex(target);
+  };
+
   const renderAdvancedSettingsModal = () => {
     if (advancedSettingsModal === null) return null;
     const pageIndex = advancedSettingsModal;
@@ -2350,50 +2392,250 @@ export default function PhotoOrganizer({
         : []
     );
     const lowResNumberBySlot = new Map(lowResSlots.map((s, n) => [s.photoIndex, n + 1]));
+    const pageHasPhotos = modalSlots.some(s => s.photo);
+    const emptySlotCount = emptySlotIndexes(
+      { photos: pagePhotos, crops: {}, texts: textBoxSlots[pageIndex] ?? {}, variant: pageLayoutVariants[pageIndex], signatures: [] },
+      albumConfig
+    ).length;
 
     return (
       <>
-      <div className="fixed inset-0 overflow-y-auto overscroll-contain max-sm:pb-24 z-[110] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-        <div className="my-auto bg-white rounded-3xl shadow-2xl max-w-5xl w-full p-4 sm:p-6 max-h-[min(95vh,100%)] overflow-y-auto animate-in zoom-in-95 duration-200">
-          <div className="flex justify-between items-center mb-4 sm:mb-6 border-b border-gray-100 pb-3 sm:pb-4">
-            <h3 className="text-xl sm:text-2xl font-bold flex items-center gap-2"><Settings className="w-5 h-5 sm:w-6 sm:h-6"/> Ajustes de la Página {pageIndex + 1}</h3>
-            <button onClick={() => { setAdvancedSettingsModal(null); setEditingPageIndex(null); }} className="p-2 hover:bg-gray-100 rounded-full transition-colors">
+      <div className="fixed inset-0 overflow-y-auto overscroll-contain max-sm:pb-24 z-[110] bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
+        <div data-crop-fit-root className="my-auto bg-white rounded-3xl shadow-2xl max-w-4xl w-full max-h-[min(97vh,100%)] overflow-y-auto flex flex-col animate-in zoom-in-95 duration-200">
+          {/* Cabecera: página actual y paso a la anterior / siguiente sin cerrar */}
+          <div className="sticky top-0 z-40 bg-white/95 backdrop-blur flex items-center justify-between gap-2 px-3 sm:px-6 py-2.5 sm:py-3 border-b border-gray-100">
+            <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => goToEditorPage(pageIndex - 1)}
+                disabled={pageIndex === 0}
+                className="p-2 rounded-full hover:bg-gray-100 transition-colors disabled:opacity-30 disabled:pointer-events-none"
+                aria-label="Página anterior"
+                title="Página anterior"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <h3 className="text-base sm:text-xl font-bold flex items-center gap-2 min-w-0">
+                <Settings className="w-5 h-5 shrink-0 hidden sm:block" />
+                <span className="truncate">Página {pageIndex + 1}</span>
+                <span className="text-xs sm:text-sm font-medium text-gray-400 shrink-0">de {safePhotos.length}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => goToEditorPage(pageIndex + 1)}
+                disabled={pageIndex >= safePhotos.length - 1}
+                className="p-2 rounded-full hover:bg-gray-100 transition-colors disabled:opacity-30 disabled:pointer-events-none"
+                aria-label="Página siguiente"
+                title="Página siguiente"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </div>
+            <button onClick={() => { setAdvancedSettingsModal(null); setEditingPageIndex(null); }} className="p-2 hover:bg-gray-100 rounded-full transition-colors" aria-label="Cerrar">
               <X className="w-5 h-5 sm:w-6 sm:h-6"/>
             </button>
           </div>
-          
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-8">
-            <div className="bg-gray-50 rounded-2xl p-4 sm:p-6 border border-gray-200 flex flex-col items-center justify-center shadow-inner">
-              <p className="text-[10px] sm:text-xs font-bold text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-500" /> Previsualización Interactiva
-              </p>
-              
-              <AlbumPageFrame
+
+          <div className="flex flex-col gap-3 sm:gap-5 p-3 sm:p-5">
+            {/* ÁREA DE EDICIÓN: la página grande, todas las fotos se encuadran a la vez */}
+            <div className="flex-1 min-w-0 flex flex-col items-center">
+              <PageCropWorkspace
+                key={pageIndex}
                 size={sizeStr}
-                className="shadow-md border-black ring-4 ring-black/5 max-w-sm transition-all flex flex-col items-center justify-center"
-              >
-                <AlbumPageSlots
-                  slots={modalSlots}
-                  renderSlot={(slot, photoIndex) => (
-                    <>
-                    <AlbumEditorPhotoSlot
-                      photo={slot.photo} textBox={slot.text} crop={slot.crop} textAspect={slot.aspect}
-                      pageIndex={pageIndex} photoIndex={photoIndex}
-                      photoCount={currentVariant}
-                      editingPageIndex={pageIndex}
-                      isDragging={dragVisual?.pageIndex === pageIndex && dragVisual?.fromIndex === photoIndex}
-                      isDragTarget={dragVisual?.pageIndex === pageIndex && dragVisual?.toIndex === photoIndex && dragVisual?.fromIndex !== photoIndex}
-                      onDragStart={handleDragStart}
-                      handleRemovePhotoFromPage={handleRemovePhotoFromPage}
-                      setEditingTextSlot={setEditingTextSlot}
-                      handleRemoveTextBox={handleRemoveTextBox}
-                      handleAddPhotoToPage={handleSpecificFileSelection} onPickPhoto={pickSlotPhoto}
-                      handleAddTextBox={handleAddTextBox}
-                      onOpenCropModal={(pIdx, idx, aspect) => setCropModalData({ pageIndex: pIdx, photoIndex: idx, aspectRatio: aspect })}
-                      onPhotoError={handlePhotoError}
-                      onPhotoRetry={handlePhotoRetry}
-                      t={t}
-                    />
+                pageIndex={pageIndex}
+                slots={modalSlots}
+                interactive={photoMultiSelect === null}
+                onCommitCrops={updates => commitPageCrops(pageIndex, updates)}
+                mode={pageHasPhotos ? pageEditMode : 'arrange'}
+                onReorderDragStart={(idx, e) => handleDragStart(pageIndex, idx, e)}
+                dragFromIndex={dragVisual?.pageIndex === pageIndex ? dragVisual.fromIndex : null}
+                dragToIndex={dragVisual?.pageIndex === pageIndex ? dragVisual.toIndex : null}
+                dragOverTrash={dragVisual?.pageIndex === pageIndex && dragVisual.overTrash}
+                onPhotoError={handlePhotoError}
+                onPhotoRetry={(url, idx) => handlePhotoRetry(url, pageIndex, idx)}
+                renderNonPhotoSlot={(slot, photoIndex) => (
+                  <AlbumEditorPhotoSlot
+                    photo={slot.photo} textBox={slot.text} crop={slot.crop} textAspect={slot.aspect}
+                    inPageEditor
+                    pageIndex={pageIndex} photoIndex={photoIndex}
+                    photoCount={currentVariant}
+                    editingPageIndex={pageIndex}
+                    isDragging={dragVisual?.pageIndex === pageIndex && dragVisual?.fromIndex === photoIndex}
+                    isDragTarget={dragVisual?.pageIndex === pageIndex && dragVisual?.toIndex === photoIndex && dragVisual?.fromIndex !== photoIndex}
+                    onDragStart={handleDragStart}
+                    handleRemovePhotoFromPage={handleRemovePhotoFromPage}
+                    setEditingTextSlot={setEditingTextSlot}
+                    handleRemoveTextBox={handleRemoveTextBox}
+                    handleAddPhotoToPage={handleSpecificFileSelection} onPickPhoto={pickSlotPhoto}
+                    handleAddTextBox={handleAddTextBox}
+                    onOpenCropModal={(pIdx, idx, aspect) => setCropModalData({ pageIndex: pIdx, photoIndex: idx, aspectRatio: aspect })}
+                    onPhotoError={handlePhotoError}
+                    onPhotoRetry={handlePhotoRetry}
+                    t={t}
+                  />
+                )}
+                belowCanvas={
+                  photoMultiSelect === null ? (
+                    pageHasPhotos ? (
+                      /* Qué hace arrastrar una foto y qué opciones se ven debajo:
+                         «Diseño» (cambiarla de lugar; elementos, estilo, enviar)
+                         o «Encuadrar» (mover su encuadre y zoom). */
+                      <div className="flex justify-center">
+                        <div className="inline-flex rounded-xl bg-gray-100 p-1" role="group" aria-label="Modo de edición de la página">
+                          <button
+                            type="button"
+                            onClick={() => setPageEditMode('arrange')}
+                            aria-pressed={pageEditMode === 'arrange'}
+                            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold transition-colors ${pageEditMode === 'arrange' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                            title="Arrastra una foto sobre otra para cambiarlas de lugar; elige elementos y estilo de la página"
+                          >
+                            <LayoutGrid className="w-4 h-4" /> Diseño
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPageEditMode('crop')}
+                            aria-pressed={pageEditMode === 'crop'}
+                            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-sm font-bold transition-colors ${pageEditMode === 'crop' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+                            title="Arrastra una foto para mover su encuadre; pellizca o usa la rueda para el zoom"
+                          >
+                            <CropIcon className="w-4 h-4" /> Encuadrar
+                          </button>
+                        </div>
+                      </div>
+                    ) : null
+                  ) : (
+                    <div className="w-full max-w-md mx-auto flex flex-col gap-2 rounded-xl bg-black text-white p-3">
+                      <p className="text-xs font-bold">
+                        {photoMultiSelect.length === 0
+                          ? 'Toca las fotos que quieres enviar a otra página'
+                          : `☑ ${photoMultiSelect.length} foto${photoMultiSelect.length === 1 ? '' : 's'} marcada${photoMultiSelect.length === 1 ? '' : 's'}`}
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSendPhotoPicker({ pageIndex, photoIndex: photoMultiSelect[0], photoIndexes: [...photoMultiSelect] })}
+                          disabled={photoMultiSelect.length === 0}
+                          className="flex-1 py-2 rounded-lg bg-white text-black text-xs font-bold hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          Enviar a otra página →
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPhotoMultiSelect(null)}
+                          className="px-3 py-2 rounded-lg border border-white/60 text-xs font-bold hover:bg-white/10 transition-colors"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )
+                }
+                designBar={
+                  <>
+                    {/* Izquierda: cuántos elementos y, debajo, las acciones
+                        (rellenar huecos, enviar fotos a otra página). Derecha: el
+                        estilo, dibujado (el nombre queda al pasar el ratón). Así
+                        la barra mide lo mismo que la de encuadre y la página no
+                        cambia de tamaño al pasar de un modo al otro. Si no caben
+                        juntos, el estilo baja a otra línea. */}
+                    <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                      <div className="min-w-0 flex flex-col gap-2">
+                        <div className="shrink-0">
+                          <label className="block text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-1">Elementos</label>
+                          <div className="flex flex-nowrap gap-1 w-max">
+                            {allowedPhotosPerPage.map(opt => (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => handleVariantSelect(opt)}
+                                aria-pressed={currentVariant === opt}
+                                title={`${opt} ${opt === 1 ? 'elemento' : 'elementos'} en la página`}
+                                className={`w-8 h-8 flex items-center justify-center rounded-lg border-2 text-xs font-bold transition-colors ${currentVariant === opt ? 'border-black bg-black text-white shadow-sm' : 'border-gray-200 bg-gray-50 text-gray-600 hover:border-black'}`}
+                              >
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      {/* Acciones: rellenar los huecos vacíos de una vez (un diseño de
+                          6 con 3 vacíos pide 3 fotos juntas, en vez de hueco por
+                          hueco) y enviar fotos a otra página (marcando 1 o varias). */}
+                      {(emptySlotCount > 0 || (pageHasPhotos && safePhotos.length > 1)) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {emptySlotCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openFillEmptySlots(pageIndex)}
+                              disabled={!!editorBatchProgress}
+                              title={t('organizer.emptySlotsDesc', { count: emptySlotCount }).replace(/\*\*/g, '')}
+                              className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black text-white text-xs font-bold hover:bg-gray-800 transition-colors disabled:opacity-50"
+                            >
+                              <ImageIcon className="w-4 h-4" />
+                              Rellenar {emptySlotCount === 1 ? 'el hueco' : `los ${emptySlotCount} huecos`}
+                            </button>
+                          )}
+                          {pageHasPhotos && safePhotos.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setPhotoMultiSelect([])}
+                              className="shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-1 rounded-full border-2 border-gray-200 text-xs font-bold text-gray-600 hover:border-black hover:text-black transition-colors"
+                            >
+                              <ListChecks className="w-4 h-4" />
+                              Enviar fotos a otra página
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      </div>
+
+                      {/* El pliego define varias páginas distintas para un mismo
+                          número de fotos —con 1 foto hay hasta cuatro—, así que la
+                          elección se muestra dibujada. */}
+                      {currentVariants.length > 1 && (
+                        <div className="ml-auto min-w-0 flex flex-col items-end">
+                          <label className="block text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-1 text-right">Estilo</label>
+                          <div className="flex flex-wrap justify-end gap-1">
+                            {currentVariants.map(variant => {
+                              const isCurrent = variant.id === currentVariantId;
+                              return (
+                                <button
+                                  key={variant.id}
+                                  type="button"
+                                  onClick={() => onPageLayoutsChange({ ...pageLayouts, [pageIndex]: variant.id })}
+                                  className={`p-1 rounded-lg border-2 transition-colors ${isCurrent ? 'border-black bg-gray-50 shadow-sm' : 'border-gray-200 bg-white hover:border-black'}`}
+                                  aria-pressed={isCurrent}
+                                  aria-label={variant.label}
+                                  title={variant.label}
+                                >
+                                  <span
+                                    className="relative block bg-white border border-gray-200"
+                                    style={{ width: '2.25rem', aspectRatio: getPageAspectRatioCss(sizeStr) }}
+                                  >
+                                    {/* Borde blanco: las calles del pliego son de ~1 %,
+                                        que a este tamaño no llega a medio píxel, y los
+                                        marcos contiguos se fundían en un solo bloque. */}
+                                    {variant.slots.map((rect, i) => (
+                                      <span
+                                        key={i}
+                                        className={`absolute border border-white ${isCurrent ? 'bg-black' : 'bg-gray-300'}`}
+                                        style={{ left: `${rect.x}%`, top: `${rect.y}%`, width: `${rect.w}%`, height: `${rect.h}%` }}
+                                      />
+                                    ))}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                    <p className="mt-1.5 px-1 text-[10px] leading-snug text-gray-400 truncate">
+                      {pageHasPhotos ? 'Arrastra una foto sobre otra para cambiarlas de lugar' : 'Toca un marco vacío para añadir una foto o un texto'}
+                    </p>
+                  </>
+                }
+                renderSlotExtras={(slot, photoIndex) => (
+                  <>
                     {/* Modo «varias fotos»: cada foto se marca/desmarca al tocarla. */}
                     {photoMultiSelect !== null && slot.photo && (() => {
                       const marked = photoMultiSelect.includes(photoIndex);
@@ -2425,69 +2667,16 @@ export default function PhotoOrganizer({
                         {lowResNumberBySlot.get(photoIndex)}
                       </span>
                     )}
-                    </>
-                  )}
-                />
-              </AlbumPageFrame>
-
-              {photoMultiSelect === null ? (
-                <>
-                  {/* Zona de suelta: arrastra una foto aquí para enviarla a otra página */}
-                  <div
-                    data-send-zone="true"
-                    className={`mt-4 w-full max-w-sm flex items-center justify-center gap-2 py-3 px-4 rounded-xl border-2 border-dashed text-xs sm:text-sm font-bold uppercase tracking-wide transition-all ${
-                      dragVisual?.pageIndex === pageIndex && dragVisual?.overSendZone
-                        ? 'border-black bg-black text-white'
-                        : 'border-gray-300 text-gray-400'
-                    }`}
-                  >
-                    <ImageIcon className="w-4 h-4 shrink-0 pointer-events-none" />
-                    <span className="pointer-events-none">{t('organizer.sendDropZone')}</span>
-                  </div>
-                  {modalSlots.filter(s => s.photo).length > 1 && safePhotos.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setPhotoMultiSelect([])}
-                      className="mt-2 flex items-center gap-1.5 px-3 py-1.5 rounded-full border-2 border-gray-200 text-xs font-bold text-gray-600 hover:border-black hover:text-black transition-colors"
-                    >
-                      <ListChecks className="w-4 h-4" />
-                      Enviar varias fotos a otra página
-                    </button>
-                  )}
-                </>
-              ) : (
-                <div className="mt-4 w-full max-w-sm flex flex-col gap-2 rounded-xl bg-black text-white p-3">
-                  <p className="text-xs font-bold">
-                    {photoMultiSelect.length === 0
-                      ? 'Toca las fotos que quieres enviar a otra página'
-                      : `☑ ${photoMultiSelect.length} foto${photoMultiSelect.length === 1 ? '' : 's'} marcada${photoMultiSelect.length === 1 ? '' : 's'}`}
-                  </p>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSendPhotoPicker({ pageIndex, photoIndex: photoMultiSelect[0], photoIndexes: [...photoMultiSelect] })}
-                      disabled={photoMultiSelect.length === 0}
-                      className="flex-1 py-2 rounded-lg bg-white text-black text-xs font-bold hover:bg-gray-200 transition-colors disabled:opacity-40 disabled:pointer-events-none"
-                    >
-                      Enviar a otra página →
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPhotoMultiSelect(null)}
-                      className="px-3 py-2 rounded-lg border border-white/60 text-xs font-bold hover:bg-white/10 transition-colors"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
-                </div>
-              )}
+                  </>
+                )}
+              />
 
               {/* Aviso de baja resolución: una línea gris discreta. Antes era
                   un «!» morado sobre cada foto con un modal grande, y la gente
                   lo leía como un error grave. Ahora solo se ve aquí, y cuáles
                   son solo se dice si el usuario hace clic. */}
               {lowResSlots.length > 0 && (
-                <div className="mt-3 w-full max-w-sm text-center">
+                <div className="mt-3 w-full max-w-md text-center">
                   <button
                     type="button"
                     onClick={() => setShowLowResDetails(v => !v)}
@@ -2517,93 +2706,11 @@ export default function PhotoOrganizer({
               )}
             </div>
 
-            <div className="space-y-3 sm:space-y-4 flex flex-col justify-center">
-              {/* Rellenar todos los huecos de la página con un solo lote: un
-                  diseño de 6 con 3 vacíos pide 3 fotos de una vez, en vez de
-                  abrir el selector hueco por hueco. */}
-              {(() => {
-                const emptyCount = emptySlotIndexes(
-                  { photos: pagePhotos, crops: {}, texts: textBoxSlots[pageIndex] ?? {}, variant: pageLayoutVariants[pageIndex], signatures: [] },
-                  albumConfig
-                ).length;
-                if (emptyCount === 0) return null;
-                return (
-                  <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-100 shadow-sm">
-                    <h4 className="text-[10px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-widest mb-2">Huecos vacíos</h4>
-                    <p className="text-xs text-gray-600 mb-2.5">
-                      <RichText text={t('organizer.emptySlotsDesc', { count: emptyCount })} />
-                    </p>
-                    <button
-                      onClick={() => openFillEmptySlots(pageIndex)}
-                      disabled={!!editorBatchProgress}
-                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border-2 border-black bg-black text-white text-xs sm:text-sm font-bold hover:bg-gray-800 transition-colors disabled:opacity-50"
-                    >
-                      <ImageIcon className="w-4 h-4" />
-                      Rellenar {emptyCount === 1 ? 'el hueco' : `los ${emptyCount} huecos`} de una vez
-                    </button>
-                  </div>
-                );
-              })()}
+          </div>
 
-              <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-100 shadow-sm">
-                <h4 className="text-[10px] sm:text-[11px] font-bold text-gray-400 uppercase tracking-widest mb-2">Diseño y Distribución</h4>
-                <div className="space-y-2.5">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-700 mb-1.5">Elementos en página</label>
-                    <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                      {allowedPhotosPerPage.map(opt => (
-                        <button key={opt} onClick={() => handleVariantSelect(opt)} className={`w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg border-2 text-xs font-bold transition-all ${currentVariant === opt ? 'border-black bg-black text-white shadow-sm' : 'border-gray-200 bg-gray-50 text-gray-600 hover:border-black'}`}>{opt}</button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* El pliego define varias páginas distintas para un mismo
-                      número de fotos —con 1 foto hay hasta cuatro—, así que la
-                      elección se muestra dibujada: con texto solo no se sabe en
-                      qué se diferencian «Vertical» y «Panorámica». */}
-                  {currentVariants.length > 1 && (
-                    <div className="pt-2 border-t border-gray-50">
-                      <label className="block text-xs font-medium text-gray-700 mb-1.5">Estilo de la página</label>
-                      <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                        {currentVariants.map(variant => {
-                          const isCurrent = variant.id === currentVariantId;
-                          return (
-                            <button
-                              key={variant.id}
-                              onClick={() => onPageLayoutsChange({ ...pageLayouts, [pageIndex]: variant.id })}
-                              className={`flex flex-col items-center gap-1 p-1.5 rounded-lg border-2 transition-all ${isCurrent ? 'border-black bg-gray-50 shadow-sm' : 'border-gray-200 bg-white hover:border-black'}`}
-                              aria-pressed={isCurrent}
-                              title={variant.label}
-                            >
-                              <span
-                                className="relative block bg-white border border-gray-200"
-                                style={{ width: '3.25rem', aspectRatio: getPageAspectRatioCss(sizeStr) }}
-                              >
-                                {/* Borde blanco: las calles del pliego son de ~1 %,
-                                    que a este tamaño no llega a medio píxel, y los
-                                    marcos contiguos se fundían en un solo bloque. */}
-                                {variant.slots.map((rect, i) => (
-                                  <span
-                                    key={i}
-                                    className={`absolute border border-white ${isCurrent ? 'bg-black' : 'bg-gray-300'}`}
-                                    style={{ left: `${rect.x}%`, top: `${rect.y}%`, width: `${rect.w}%`, height: `${rect.h}%` }}
-                                  />
-                                ))}
-                              </span>
-                              <span className={`text-[10px] font-bold leading-none ${isCurrent ? 'text-black' : 'text-gray-500'}`}>{variant.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="pt-2 flex justify-end w-full">
-                <button onClick={() => { setAdvancedSettingsModal(null); setEditingPageIndex(null); }} className="px-6 py-2.5 sm:py-3 bg-black text-white rounded-lg font-bold hover:bg-gray-800 transition-colors w-full shadow-md text-sm">Guardar y Cerrar</button>
-              </div>
-            </div>
+          {/* Pie: siempre a mano */}
+          <div className="sticky bottom-0 z-40 bg-white/95 backdrop-blur border-t border-gray-100 px-3 sm:px-6 py-3 flex justify-end">
+            <button onClick={() => { setAdvancedSettingsModal(null); setEditingPageIndex(null); }} className="px-8 py-2.5 sm:py-3 bg-black text-white rounded-lg font-bold hover:bg-gray-800 transition-colors w-full sm:w-auto shadow-md text-sm">Guardar y Cerrar</button>
           </div>
         </div>
       </div>
@@ -2742,7 +2849,7 @@ export default function PhotoOrganizer({
             <div className="my-auto bg-white rounded-3xl shadow-2xl max-w-2xl w-full p-4 sm:p-6 max-h-[min(85vh,100%)] flex flex-col animate-in zoom-in-95 duration-200">
               <div className="flex justify-between items-center mb-4 border-b border-gray-100 pb-3">
                 <h3 className="text-lg sm:text-xl font-bold">
-                  {multiIdxs ? `Enviar ${multiIdxs.length} fotos a la página...` : 'Enviar foto a la página...'}
+                  {multiIdxs && multiIdxs.length > 1 ? `Enviar ${multiIdxs.length} fotos a la página...` : 'Enviar foto a la página...'}
                 </h3>
                 <button onClick={() => setSendPhotoPicker(null)} className="p-2 hover:bg-gray-100 rounded-full transition-colors">
                   <X className="w-5 h-5"/>

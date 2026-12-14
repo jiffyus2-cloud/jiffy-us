@@ -164,6 +164,29 @@ describe('R1 — ninguna operación puede perder fotos', () => {
     expect(after[0].photos[2]).toBe('a1');
   });
 
+  it('swapPhotosOnPage: cambiar la foto del último marco por un texto no borra el texto', () => {
+    // Marco 0 = texto, marcos 1 y 2 = fotos. Se suelta la foto del marco 2 sobre el texto.
+    const before: AlbumState = [page(['', 'B', 'C'], { texts: { 0: { content: 'hola' } }, crops: { 2: { x: 30 } } })];
+    const after = swapPhotosOnPage(before, 0, 2, 0);
+    expect(after[0].photos[0]).toBe('C');
+    expect(after[0].crops[0]).toEqual({ x: 30 });
+    expect(after[0].texts[2]).toEqual({ content: 'hola' });
+    expect(after[0].texts[0]).toBeUndefined();
+    expect(bag(after)).toEqual(bag(before));
+    // Y de vuelta: el texto vuelve a su marco y la foto al suyo.
+    const back = swapPhotosOnPage(after, 0, 2, 0);
+    expect(back[0].texts[0]).toEqual({ content: 'hola' });
+    expect(back[0].photos[2]).toBe('C');
+  });
+
+  it('swapPhotosOnPage: foto ↔ texto en marcos intermedios conserva los dos', () => {
+    const before: AlbumState = [page(['A', '', 'C'], { texts: { 1: { content: 'pie' } } })];
+    const after = swapPhotosOnPage(before, 0, 0, 1);
+    expect(after[0].photos[1]).toBe('A');
+    expect(after[0].texts[0]).toEqual({ content: 'pie' });
+    expect(bag(after)).toEqual(bag(before));
+  });
+
   it('swapPhotosOnPage mantiene alineadas fotos y firmas', () => {
     const after = swapPhotosOnPage(base(), 0, 0, 2);
     after[0].photos.forEach((photo, i) => {

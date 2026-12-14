@@ -285,16 +285,18 @@ export function swapPhotosOnPage(
   if (tB !== undefined) page.texts[fromIdx] = tB; else delete page.texts[fromIdx];
   if (tA !== undefined) page.texts[toIdx] = tA; else delete page.texts[toIdx];
 
-  // Trim trailing empty slots
+  // Trim trailing empty slots — pero nunca uno con texto: al cambiar la foto
+  // del último marco por un texto, el texto queda en ese marco «sin foto» y
+  // recortarlo lo borraba.
   while (
     page.photos.length > 0 &&
-    (!page.photos[page.photos.length - 1] || page.photos[page.photos.length - 1].trim() === '')
+    (!page.photos[page.photos.length - 1] || page.photos[page.photos.length - 1].trim() === '') &&
+    page.texts[page.photos.length - 1] === undefined
   ) {
     const lastIdx = page.photos.length - 1;
     page.photos.pop();
     page.signatures.pop();
     delete page.crops[lastIdx];
-    delete page.texts[lastIdx];
   }
 
   return next;
