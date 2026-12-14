@@ -237,7 +237,6 @@ export const APP_TEXTS_ES: Record<string, string> = {
 
   // ── Editor del álbum: fotos, ajustes de página y carga ────────────────────
   'organizer.duplicateDesc': 'La foto **"{name}"** ya fue añadida anteriormente al álbum.',
-  'organizer.sendDropZone': 'Arrastra una foto aquí para enviarla o intercambiarla con otra página',
   'organizer.swapTitle': 'Página {page}: ¿con cuál la cambias?',
   'organizer.swapDesc': 'Toca la foto de esta página que quieres **intercambiar**, o un hueco vacío para ponerla ahí.',
   'organizer.swapAddInstead': 'Agregarla sin quitar ninguna',
