@@ -4,6 +4,7 @@ import { ChevronLeft, Home, ShoppingBag, Settings, Image as ImageIcon, ShoppingC
 import ProductSelection, { ProductType } from './ProductSelection';
 import AlbumCustomization, { CustomizationOptions } from './AlbumCustomization';
 import PhotoOrganizer from './PhotoOrganizer';
+import type { PageEditMode } from './PageCropWorkspace';
 import CalendarCustomization, { CalendarCustomizationOptions } from './CalendarCustomization';
 import CalendarOrganizer from './CalendarOrganizer';
 import DraftPromptModal from './DraftPromptModal';
@@ -595,6 +596,9 @@ export default function Creator() {
   };
 
   const [selectedProduct, setSelectedProduct] = useState<ProductType | null>(null);
+  // Modo del editor de página (Diseño / Encuadrar): empieza en Diseño al
+  // iniciar o abrir un álbum y se recuerda mientras se siga en ese álbum.
+  const [pageEditMode, setPageEditMode] = useState<PageEditMode>('arrange');
   const [selectedAlbum, setSelectedAlbum] = useState<Album | null>(null);
   const [selectedCalendar, setSelectedCalendar] = useState<Calendar | null>(null);
   
@@ -922,6 +926,7 @@ export default function Creator() {
   };
 
   const restoreDesignToState = (designData: any, product: any, productType: ProductType) => {
+    setPageEditMode('arrange'); // otro álbum: el editor de página vuelve a Diseño
     freshStartRef.current = false;
     cleanLoadRef.current = true;
     setSelectedProduct(productType);
@@ -1344,6 +1349,7 @@ export default function Creator() {
   };
 
   const handleSelectProduct = (product: ProductType) => {
+    setPageEditMode('arrange'); // álbum nuevo: el editor de página empieza en Diseño
     if (!user) {
       // `from` como objeto: LoginForm/RegisterForm solo reenvían el estado así;
       // con un texto, tras iniciar sesión volvía a "Elige tu producto".
@@ -1623,6 +1629,8 @@ export default function Creator() {
           onPhotoCropsChange={setPhotoCrops}
           textBoxSlots={textBoxSlots}
           onTextBoxSlotsChange={setTextBoxSlots}
+          pageEditMode={pageEditMode}
+          onPageEditModeChange={setPageEditMode}
           pageLayouts={pageLayouts}
           onPageLayoutsChange={setPageLayouts}
           pageLayoutVariants={pageLayoutVariants}
