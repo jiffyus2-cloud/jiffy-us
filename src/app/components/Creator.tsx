@@ -14,7 +14,7 @@ import { useCart } from '../context/CartContext';
 import { useStoragePolicy } from '../../hooks/useStoragePolicy';
 import { Album, Calendar, CustomAlbumProduct, BASE_ALBUM, BASE_CALENDAR, BASE_CUSTOM_ALBUM } from '../types/products';
 import { lookupUploaded, recordUploaded, signatureForUrl, purgeExpiredUploads, getReservedOrderId, setReservedOrderId, clearReservedOrderId } from '../utils/uploadLedger';
-import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, PageCountChangedError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES, newOrderId, storageUrlExists, type UploadHooks, type UploadCount } from '../../services/orderService';
+import { createDraftOrder, getOrder, getUserSavedDrafts, deleteSavedDraft, updateOrderDesign, createCustomAlbumOrder, PhotoUploadError, PhotoLossError, PageCountChangedError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES, newOrderId, storageUrlExists, storagePhotoQuickStatus, type UploadHooks, type UploadCount } from '../../services/orderService';
 import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
@@ -326,6 +326,11 @@ export default function Creator() {
     onRetry?: (attempt: number) => void;
     /** Por defecto reintentan los guardados explícitos, no los autoguardados. */
     autoRetry?: boolean;
+    /**
+     * Si el diseño en pantalla ya está entero en el servidor (lo dejó ahí un
+     * autoguardado), no se vuelve a guardar: «Finalizar» sigue al instante.
+     */
+    skipIfSaved?: boolean;
   }): Promise<string | null> => {
     const maxRetries = (opts?.autoRetry ?? !opts?.coalescable) ? SAVE_AUTO_RETRIES : 0;
     for (let attempt = 0; ; attempt++) {
@@ -345,6 +350,12 @@ export default function Creator() {
       async ({ signal, heartbeat }) => {
         const { activeProduct, designData } = buildDesignData(opts?.overrides);
         if (!activeProduct) return activeDraftIdRef.current;
+
+        // Se mira DENTRO de la cola: si había un autoguardado en curso, ya terminó
+        // y su versión cuenta. Cualquier cambio posterior (o un guardado fallido)
+        // deja hasUnsavedWork() en true y se guarda normal.
+        const savedId = activeDraftIdRef.current;
+        if (opts?.skipIfSaved && savedId && !hasUnsavedWork()) return savedId;
 
         // En modo asistencia el pedido sigue siendo del cliente: su uid decide la
         // carpeta de Storage y no se le sobrescribe el nombre/correo con los del admin.
@@ -463,7 +474,15 @@ export default function Creator() {
       const { designData } = buildDesignData(overrides);
       const refs = collectDesignPhotos(designData.photos as any[], designData.coverData?.image, kind)
         .filter(r => !isLocalPhotoUrl(r.url));
-      return { refs: await findBrokenPhotos(refs, { onProgress }), kind };
+      // Lo que subió este editor ya se comprobó (se decodificó) antes de subirlo, y
+      // lo demás se mira por metadatos: solo lo dudoso (HEIC, enlaces de fuera)
+      // se descarga entero. Antes se descargaba TODO a tamaño completo antes de
+      // guardar y terminar un álbum ya guardado tardaba minutos.
+      const trusted = new Set(Object.values(designData.uploadedUrlMap || {}) as string[]);
+      return {
+        refs: await findBrokenPhotos(refs, { onProgress, trusted, quickCheck: storagePhotoQuickStatus }),
+        kind,
+      };
     } catch (e) {
       // La comprobación nunca debe impedir guardar.
       console.warn('[Creator] No se pudo comprobar las fotos guardadas', e);
@@ -497,14 +516,19 @@ export default function Creator() {
         return;
       }
 
-      const audit = await auditSavedPhotos(overrides);
-      const orderId = await persistDraft({
-        status: 'saved_draft',
-        onProgress: showUploadProgress,
-        onRetry: setUploadRetry,
-        overrides,
-        allowShrink,
-      });
+      // La comprobación de fotos y el guardado van a la vez: antes el guardado
+      // esperaba a que terminara la comprobación.
+      const [audit, orderId] = await Promise.all([
+        auditSavedPhotos(overrides),
+        persistDraft({
+          status: 'saved_draft',
+          onProgress: showUploadProgress,
+          onRetry: setUploadRetry,
+          overrides,
+          allowShrink,
+          skipIfSaved: !finalData?.photos && !finalData?.textBoxSlots,
+        }),
+      ]);
 
       // Con fotos que no cargan no se pasa al pago: se imprimirían en blanco.
       if (audit.refs.length > 0) {
@@ -559,14 +583,17 @@ export default function Creator() {
     resetUploadUi();
 
     const attempt = async (allowShrink: boolean) => {
-      const audit = await auditSavedPhotos({ photos: finalData?.photos });
-      await persistDraft({
-        status: 'saved_draft',
-        onProgress: showUploadProgress,
-        onRetry: setUploadRetry,
-        overrides: { photos: finalData?.photos },
-        allowShrink,
-      });
+      const [audit] = await Promise.all([
+        auditSavedPhotos({ photos: finalData?.photos }),
+        persistDraft({
+          status: 'saved_draft',
+          onProgress: showUploadProgress,
+          onRetry: setUploadRetry,
+          overrides: { photos: finalData?.photos },
+          allowShrink,
+          skipIfSaved: !finalData?.photos,
+        }),
+      ]);
       if (audit.refs.length > 0) {
         setBrokenPhotosWarning({ ...audit, context: 'admin' });
         return;
