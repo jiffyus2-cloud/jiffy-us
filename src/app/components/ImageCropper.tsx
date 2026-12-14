@@ -29,6 +29,12 @@ export default function ImageCropper({ src, position, alt = "Photo", onError, on
 
     container.removeAttribute('data-ready');
 
+    // Todo en PORCENTAJES del marco: solo importa la proporción del marco y
+    // de la foto, no su tamaño en píxeles. Así, si el marco cambia de tamaño
+    // (la página termina de acomodarse al abrir el editor, se gira el móvil…)
+    // la foto escala con él en el mismo cuadro, sin esperar a remedirla: antes
+    // quedaba un cuadro desplazada 1–2 px y luego «saltaba» a su sitio.
+    let lastKey = '';
     const updateStyle = () => {
       const Cw = container.offsetWidth;
       const Ch = container.offsetHeight;
@@ -38,25 +44,30 @@ export default function ImageCropper({ src, position, alt = "Photo", onError, on
       if (Cw === 0 || Ch === 0 || Iw === 0 || Ih === 0) return;
 
       const { Rw, Rh } = getCoverDimensions(Cw, Ch, Iw, Ih);
+      // Redondeo fino: el redondeo de offsetWidth/Height a enteros no debe
+      // producir cambios que nadie ve y que solo provocan otro render.
+      const pct = (n: number) => Math.round(n * 1000) / 1000;
+      const wPct = pct((Rw / Cw) * 100);
+      const hPct = pct((Rh / Ch) * 100);
+      const leftPct = pct(50 - (x / 100) * wPct);
+      const topPct = pct(50 - (y / 100) * hPct);
 
-      const imgCenterX = (x / 100) * Rw;
-      const imgCenterY = (y / 100) * Rh;
-
-      const translateX = (Cw / 2) - imgCenterX;
-      const translateY = (Ch / 2) - imgCenterY;
-
-      setStyle({
-        position: 'absolute',
-        width: `${Rw}px`,
-        height: `${Rh}px`,
-        left: `${translateX}px`,
-        top: `${translateY}px`,
-        transform: `rotate(${rotation}deg) scale(${zoom})`,
-        transformOrigin: `${imgCenterX}px ${imgCenterY}px`,
-        maxWidth: 'none',
-        maxHeight: 'none',
-        opacity: 1,
-      });
+      const key = `${wPct}|${hPct}|${leftPct}|${topPct}`;
+      if (key !== lastKey) {
+        lastKey = key;
+        setStyle({
+          position: 'absolute',
+          width: `${wPct}%`,
+          height: `${hPct}%`,
+          left: `${leftPct}%`,
+          top: `${topPct}%`,
+          transform: `rotate(${rotation}deg) scale(${zoom})`,
+          transformOrigin: `${x}% ${y}%`,
+          maxWidth: 'none',
+          maxHeight: 'none',
+          opacity: 1,
+        });
+      }
       container.setAttribute('data-ready', 'true');
     };
 

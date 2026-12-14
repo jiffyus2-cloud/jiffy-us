@@ -238,7 +238,7 @@ export default function PageCropWorkspace({
     // página toma el alto que dejan libre la cabecera, el menú de diseño, la
     // zona de envío, la barra y el pie, para que todo quepa sin desplazarse.
     const root = el.closest('[data-crop-fit-root]') as HTMLElement | null;
-    const update = () => {
+    const compute = () => {
       const availW = el.clientWidth;
       let maxH = Math.max(MIN_CANVAS_H, window.innerHeight - 450);
       if (root) {
@@ -256,8 +256,31 @@ export default function PageCropWorkspace({
         // abierto en el móvil), no encogerla: mejor desplazarse.
         maxH = fit >= MIN_CANVAS_H ? fit : Infinity;
       }
-      const w = Math.floor(Math.min(availW, maxH * pageAspect, 760));
-      setCanvasW(prev => (prev === w ? prev : w));
+      return Math.floor(Math.min(availW, maxH * pageAspect, 760));
+    };
+    // El ancho se pone directo en el DOM y se vuelve a medir en el acto: lo que
+    // rodea a la página depende de su tamaño, así que se itera hasta que quede
+    // quieto ANTES de pintar (si se esperaba al render de React, se veía un
+    // cuadro con un ancho y el siguiente con otro: el «salto» al abrir).
+    // Crecer 1–2 px no vale la pena y era lo que hacía oscilar N ↔ N+1 sin fin
+    // (la imagen «vibraba»): solo se crece si es por más que eso.
+    let lastW: number | null = null;
+    const apply = (w: number) => {
+      lastW = w;
+      if (canvasRef.current) canvasRef.current.style.width = `${w}px`;
+    };
+    const settles = (from: number, to: number) => to === from || (to > from && to - from <= 2);
+    const update = () => {
+      let w = compute();
+      if (lastW !== null && settles(lastW, w)) return;
+      for (let k = 0; k < 4; k++) {
+        apply(w);
+        const next = compute();
+        if (settles(w, next)) break;
+        w = next;
+      }
+      const final = lastW;
+      setCanvasW(prev => (prev === final ? prev : final));
     };
     update();
     const ro = new ResizeObserver(update);
