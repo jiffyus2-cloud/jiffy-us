@@ -187,6 +187,11 @@ interface PhotoOrganizerProps {
   isSaving?: boolean;
   /** URLs cuya subida a Storage falló: se marcan como rotas para que el usuario las reemplace. */
   failedUploadUrls?: string[];
+  /** Modo del editor de página (Diseño / Encuadrar). Lo guarda Creator para que
+   *  dure todo el álbum (aunque se salga de este paso) y vuelva a Diseño solo al
+   *  abrir otro álbum. Sin estas props, el modo vive en este componente. */
+  pageEditMode?: PageEditMode;
+  onPageEditModeChange?: (mode: PageEditMode) => void;
 }
 
 type Step = 'upload' | 'pages' | 'editor';
@@ -337,6 +342,7 @@ export default function PhotoOrganizer({
   onPhotoCropsChange, textBoxSlots = {}, onTextBoxSlotsChange, pageLayouts = {},
   onPageLayoutsChange, pageLayoutVariants = {}, onPageLayoutVariantsChange, onComplete, pagesLocked = false,
   initialFileSignatures, isSaving = false, failedUploadUrls,
+  pageEditMode: pageEditModeProp, onPageEditModeChange,
 }: PhotoOrganizerProps) {
   const { t } = useLanguage();
   const storeConfig = useStoreConfig();
@@ -361,13 +367,14 @@ export default function PhotoOrganizer({
   
   const [advancedSettingsModal, setAdvancedSettingsModal] = useState<number | null>(null);
   // Editor de página: arrastrar una foto la cambia de lugar («arrange», Diseño)
-  // o mueve su encuadre y zoom («crop», Encuadrar). Cada vez que se abre el
-  // editor empieza en Diseño; al pasar de página dentro de él se conserva.
-  const [pageEditMode, setPageEditMode] = useState<PageEditMode>('arrange');
-  const pageEditorOpen = advancedSettingsModal !== null;
-  useEffect(() => {
-    if (pageEditorOpen) setPageEditMode('arrange');
-  }, [pageEditorOpen]);
+  // o mueve su encuadre y zoom («crop», Encuadrar). Empieza en Diseño al abrir
+  // un álbum y recuerda el último modo mientras se siga en ese álbum.
+  const [pageEditModeLocal, setPageEditModeLocal] = useState<PageEditMode>('arrange');
+  const pageEditMode = pageEditModeProp ?? pageEditModeLocal;
+  const setPageEditMode = (m: PageEditMode) => {
+    setPageEditModeLocal(m);
+    onPageEditModeChange?.(m);
+  };
   const [cropModalData, setCropModalData] = useState<{ pageIndex: number, photoIndex: number, aspectRatio: number } | null>(null);
   const [isPreparingAlbum, setIsPreparingAlbum] = useState(false);
   const [editingTextSlot, setEditingTextSlot] = useState<{ pageIndex: number, photoIndex: number } | null>(null);
