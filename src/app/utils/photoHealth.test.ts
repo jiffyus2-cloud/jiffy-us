@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { collectDesignPhotos, collectOrderPhotos, describePhotoLocations, getOrderPhotoKind, checkImageLoads, __clearImageOkCache } from './photoHealth';
+import { collectDesignPhotos, collectOrderPhotos, describePhotoLocations, getOrderPhotoKind, checkImageLoads, findBrokenPhotos, quickStatusFromMetadata, __clearImageOkCache } from './photoHealth';
 
 describe('checkImageLoads', () => {
   beforeEach(() => __clearImageOkCache());
@@ -78,5 +78,49 @@ describe('describePhotoLocations', () => {
   it('acorta listas largas', () => {
     const refs = Array.from({ length: 15 }, (_, i) => ref(i));
     expect(describePhotoLocations(refs, 'album')).toBe('las páginas 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 y 3 más');
+  });
+});
+
+describe('quickStatusFromMetadata', () => {
+  it('JPEG con tamaño: carga seguro', () => {
+    expect(quickStatusFromMetadata({ size: 1200, contentType: 'image/jpeg' })).toBe('ok');
+  });
+  it('vacío o inexistente: rota', () => {
+    expect(quickStatusFromMetadata({ size: 0, contentType: 'image/jpeg' })).toBe('broken');
+    expect(quickStatusFromMetadata(null)).toBe('broken');
+  });
+  it('HEIC o tipo desconocido: hay que cargarla de verdad', () => {
+    expect(quickStatusFromMetadata({ size: 1200, contentType: 'image/heic' })).toBe('unknown');
+    expect(quickStatusFromMetadata({ size: 1200, contentType: 'application/octet-stream' })).toBe('unknown');
+  });
+});
+
+describe('findBrokenPhotos con comprobación rápida', () => {
+  beforeEach(() => __clearImageOkCache());
+  const r = (url: string, pageIndex = 0) => ({ url, pageIndex, slotIndex: 0 });
+
+  it('no comprueba las confiables y solo carga entera lo dudoso', async () => {
+    const quick: string[] = [];
+    const progress: number[] = [];
+    const broken = await findBrokenPhotos(
+      [r('propia'), r('ok'), r('rota', 2), r('heic', 3)],
+      {
+        trusted: new Set(['propia']),
+        quickCheck: async url => {
+          quick.push(url);
+          return url === 'ok' ? 'ok' : url === 'rota' ? 'broken' : 'unknown';
+        },
+        onProgress: done => progress.push(done),
+      },
+    );
+    expect(quick.sort()).toEqual(['heic', 'ok', 'rota']);
+    // En Node no hay `Image`: la carga completa de 'heic' se da por buena.
+    expect(broken.map(b => b.url)).toEqual(['rota']);
+    expect(progress[progress.length - 1]).toBe(4);
+  });
+
+  it('si la comprobación rápida falla, la foto se carga de verdad', async () => {
+    const broken = await findBrokenPhotos([r('x')], { quickCheck: async () => { throw new Error('red'); } });
+    expect(broken).toEqual([]);
   });
 });

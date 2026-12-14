@@ -1,7 +1,7 @@
 import { db, storage } from '../lib/firebase';
 import { collection, query, where, orderBy, getDocs, doc, getDoc, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { ref, uploadString, getDownloadURL, uploadBytesResumable, getMetadata } from 'firebase/storage';
-import { isDecodableImageBlob } from '../app/utils/photoHealth';
+import { isDecodableImageBlob, quickStatusFromMetadata, type QuickPhotoStatus } from '../app/utils/photoHealth';
 import { SaveCancelledError } from '../app/utils/saveQueue';
 
 /**
@@ -667,6 +667,25 @@ export async function storageUrlExists(url: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Comprobación rápida de una foto ya guardada, para el guardado final: pide solo
+ * los metadatos (milisegundos) en vez de descargar y decodificar la foto entera
+ * (antes, terminar un álbum de 300 fotos descargaba más de 1 GB). Archivo que no
+ * existe o vacío → 'broken'; formato que el navegador no muestra seguro (HEIC…),
+ * URL que no es de Storage o cualquier otro error → 'unknown' (se carga de verdad).
+ */
+export async function storagePhotoQuickStatus(url: string): Promise<QuickPhotoStatus> {
+  if (!/^https:\/\/(firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//.test(url) && !url.startsWith('gs://')) {
+    return 'unknown';
+  }
+  try {
+    const meta = await getMetadata(ref(storage, url));
+    return quickStatusFromMetadata(meta);
+  } catch (e: any) {
+    return e?.code === 'storage/object-not-found' ? 'broken' : 'unknown';
   }
 }
 

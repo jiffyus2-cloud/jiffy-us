@@ -130,23 +130,81 @@ function loadOnce(url: string, crossOrigin: boolean, timeoutMs: number): Promise
   });
 }
 
-/** Fotos (de `refs`) que no cargan. Comprueba cada URL una sola vez, de pocas en pocas. */
+/**
+ * Resultado de una comprobación rápida (sin descargar la foto):
+ * 'ok' = seguro que carga, 'broken' = seguro que no, 'unknown' = hay que cargarla.
+ */
+export type QuickPhotoStatus = 'ok' | 'broken' | 'unknown';
+
+/** Formatos que cualquier navegador muestra. HEIC/HEIF y desconocidos → se cargan de verdad. */
+const BROWSER_IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/pjpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/bmp']);
+
+/** Decide por los metadatos del archivo (tamaño y tipo) si hace falta descargarlo. */
+export function quickStatusFromMetadata(meta: { size?: number; contentType?: string | null } | null): QuickPhotoStatus {
+  if (!meta) return 'broken';
+  if (!meta.size || meta.size <= 0) return 'broken';
+  const type = String(meta.contentType || '').toLowerCase().split(';')[0].trim();
+  return BROWSER_IMAGE_TYPES.has(type) ? 'ok' : 'unknown';
+}
+
+async function runPool<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await work(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+}
+
+/**
+ * Fotos (de `refs`) que no cargan. Comprueba cada URL una sola vez, de pocas en pocas.
+ *
+ * - `trusted`: URLs que no hace falta comprobar (las subió este editor después de
+ *   verificar que se leían).
+ * - `quickCheck`: comprobación barata (p. ej. metadatos de Storage) que se hace
+ *   primero y con más paralelismo; solo lo que devuelve 'unknown' se descarga y
+ *   decodifica entera. Sin ella se descarga todo, como antes (panel y PDF).
+ */
 export async function findBrokenPhotos(
   refs: PhotoRef[],
-  opts: { crossOrigin?: boolean; concurrency?: number; attempts?: number; onProgress?: (done: number, total: number) => void } = {},
+  opts: {
+    crossOrigin?: boolean;
+    concurrency?: number;
+    attempts?: number;
+    onProgress?: (done: number, total: number) => void;
+    trusted?: ReadonlySet<string>;
+    quickCheck?: (url: string) => Promise<QuickPhotoStatus>;
+    quickConcurrency?: number;
+  } = {},
 ): Promise<PhotoRef[]> {
   const urls = Array.from(new Set(refs.map(r => r.url)));
   const broken = new Set<string>();
-  let next = 0;
   let done = 0;
-  const worker = async () => {
-    while (next < urls.length) {
-      const url = urls[next++];
-      if (!(await checkImageLoads(url, { crossOrigin: opts.crossOrigin, attempts: opts.attempts }))) broken.add(url);
-      opts.onProgress?.(++done, urls.length);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? 3, urls.length)) }, worker));
+  const tick = () => opts.onProgress?.(++done, urls.length);
+
+  let toLoad: string[] = [];
+  const pending: string[] = [];
+  for (const url of urls) {
+    if (opts.trusted?.has(url)) tick();
+    else pending.push(url);
+  }
+
+  if (opts.quickCheck) {
+    const quick = opts.quickCheck;
+    await runPool(pending, opts.quickConcurrency ?? 8, async url => {
+      let status: QuickPhotoStatus = 'unknown';
+      try { status = await quick(url); } catch { status = 'unknown'; }
+      if (status === 'unknown') { toLoad.push(url); return; }
+      if (status === 'broken') broken.add(url);
+      tick();
+    });
+  } else {
+    toLoad = pending;
+  }
+
+  await runPool(toLoad, opts.concurrency ?? 3, async url => {
+    if (!(await checkImageLoads(url, { crossOrigin: opts.crossOrigin, attempts: opts.attempts }))) broken.add(url);
+    tick();
+  });
   return refs.filter(r => broken.has(r.url));
 }
 
