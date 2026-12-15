@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { __setPreviewGeneratorForTests, getPhotoPreview, releasePhotoPreview } from './photoPreview';
+import { __setPreviewGeneratorForTests, forgetPhotoPreview, getPhotoPreview, releasePhotoPreview } from './photoPreview';
 
 afterEach(() => __setPreviewGeneratorForTests(null));
 
@@ -55,5 +55,26 @@ describe('getPhotoPreview', () => {
     });
     expect(await getPhotoPreview('rota')).toBe('rota');
     expect(await getPhotoPreview('buena')).toBe('p:buena');
+  });
+
+  it('un fallo no queda en caché: la siguiente petición lo reintenta', async () => {
+    let calls = 0;
+    __setPreviewGeneratorForTests(async src => {
+      if (++calls === 1) throw new Error('sin red');
+      return `p:${src}`;
+    });
+    expect(await getPhotoPreview('x')).toBe('x');
+    expect(await getPhotoPreview('x')).toBe('p:x');
+  });
+
+  it('una copia que no se pudo pintar se rehace, sin que soltar la vieja cancele la nueva', async () => {
+    let calls = 0;
+    __setPreviewGeneratorForTests(async src => `p${++calls}:${src}`);
+    const old = getPhotoPreview('x');
+    forgetPhotoPreview('x', await old);
+    await Promise.resolve();
+    const fresh = getPhotoPreview('x');
+    releasePhotoPreview('x', old);
+    expect(await fresh).toBe('p2:x');
   });
 });

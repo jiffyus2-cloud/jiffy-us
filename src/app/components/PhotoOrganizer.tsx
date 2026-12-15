@@ -10,7 +10,8 @@ import {
   purgeExpiredPendingPhotos,
   findPendingPhotoBySignature,
 } from '../utils/photoStore';
-import { registerPhotoSignature } from '../utils/uploadLedger';
+import { registerPhotoSignature, signatureForUrl } from '../utils/uploadLedger';
+import { onPhotoLoaded, reloadFailedPhotos } from '../utils/photoReload';
 import {
   fromPropsToAlbumState,
   fromAlbumStateToProps,
@@ -187,6 +188,8 @@ interface PhotoOrganizerProps {
   isSaving?: boolean;
   /** URLs cuya subida a Storage falló: se marcan como rotas para que el usuario las reemplace. */
   failedUploadUrls?: string[];
+  /** Foto local → URL de Storage ya subida: respaldo si la local deja de abrir. */
+  uploadedUrlMap?: Record<string, string>;
   /** Modo del editor de página (Diseño / Encuadrar). Lo guarda Creator para que
    *  dure todo el álbum (aunque se salga de este paso) y vuelva a Diseño solo al
    *  abrir otro álbum. Sin estas props, el modo vive en este componente. */
@@ -341,7 +344,7 @@ export default function PhotoOrganizer({
   album, customization = {} as CustomizationOptions, photos = [], onPhotosChange, photoCrops = {},
   onPhotoCropsChange, textBoxSlots = {}, onTextBoxSlotsChange, pageLayouts = {},
   onPageLayoutsChange, pageLayoutVariants = {}, onPageLayoutVariantsChange, onComplete, pagesLocked = false,
-  initialFileSignatures, isSaving = false, failedUploadUrls,
+  initialFileSignatures, isSaving = false, failedUploadUrls, uploadedUrlMap,
   pageEditMode: pageEditModeProp, onPageEditModeChange,
 }: PhotoOrganizerProps) {
   const { t } = useLanguage();
@@ -433,6 +436,10 @@ export default function PhotoOrganizer({
   const [recoveredSelection, setRecoveredSelection] = useState<number | null>(null);
   // URLs que fallaron al pintar y esperan un intento de recuperación desde IndexedDB
   const brokenQueueRef = useRef<Set<string>>(new Set());
+  /** Fotos marcadas como rotas por no pintarse (no por fallar su subida): si luego cargan, se desmarcan. */
+  const loadFailedRef = useRef<Set<string>>(new Set());
+  /** Veces que cada foto se rehízo desde su copia: si la copia tampoco abre, no repetir sin fin. */
+  const recoveryCountRef = useRef<Map<string, number>>(new Map());
   const brokenFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isValidating, setIsValidating] = useState(false);
@@ -2045,9 +2052,21 @@ export default function PhotoOrganizer({
     const recoveredPairs: [string, string][] = [];
 
     for (const url of urls) {
-      const signature = signatureByUrl.get(url) ?? '';
-      const stored = signature ? await findPendingPhotoBySignature(signature) : null;
-      if (!stored) { stillBroken.push(url); continue; }
+      const signature = signatureForUrl(url) || signatureByUrl.get(url) || '';
+      const tries = recoveryCountRef.current.get(signature) ?? 0;
+      const stored = signature && tries < 2 ? await findPendingPhotoBySignature(signature) : null;
+      if (!stored) {
+        // Sin copia en el dispositivo, pero ya subida: se usa la de la nube.
+        const remote = uploadedUrlMap?.[url];
+        if (remote && remote !== url) {
+          state = replacePhotoUrl(state, url, remote);
+          recoveredPairs.push([url, remote]);
+        } else {
+          stillBroken.push(url);
+        }
+        continue;
+      }
+      recoveryCountRef.current.set(signature, tries + 1);
       let newUrl: string;
       try {
         newUrl = URL.createObjectURL(stored.blob);
@@ -2071,6 +2090,7 @@ export default function PhotoOrganizer({
       setAlbumWarning(t('organizer.recovered', { photos: recoveredPairs.length }));
     }
     if (stillBroken.length > 0) {
+      stillBroken.forEach(url => loadFailedRef.current.add(url));
       setBrokenPhotoUrls(prev => {
         const next = new Set(prev);
         stillBroken.forEach(url => next.add(url));
@@ -2094,6 +2114,16 @@ export default function PhotoOrganizer({
   useEffect(() => () => {
     if (brokenFlushTimerRef.current) clearTimeout(brokenFlushTimerRef.current);
   }, []);
+
+  // Una foto que había fallado terminó cargando (volvió la red): ya no está rota.
+  useEffect(() => onPhotoLoaded(url => {
+    if (!loadFailedRef.current.delete(url)) return;
+    setBrokenPhotoUrls(prev => {
+      const next = new Set(prev);
+      next.delete(url);
+      return next;
+    });
+  }), []);
 
   // Cierra los huecos de la página y fija la nueva variante en una sola
   // actualización: el excedente cabía entero una vez reacomodado.
@@ -3627,13 +3657,19 @@ export default function PhotoOrganizer({
               <p className="text-sm font-semibold text-gray-900 leading-tight">
                 {brokenPhotoUrls.size === 1 ? '1 foto no se cargó' : `${brokenPhotoUrls.size} fotos no se cargaron`}
               </p>
-              <p className="text-xs text-gray-500 leading-tight mt-0.5">Los slots con ⚠️ necesitan reemplazarse</p>
+              <p className="text-xs text-gray-500 leading-tight mt-0.5">Reintenta o reemplaza las que tienen ⚠️</p>
             </div>
             <button
-              onClick={() => openRetryPhotos(null)}
+              onClick={reloadFailedPhotos}
               className="shrink-0 bg-orange-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg active:bg-orange-600"
             >
               Reintentar
+            </button>
+            <button
+              onClick={() => openRetryPhotos(null)}
+              className="shrink-0 text-gray-700 text-xs font-semibold py-1.5"
+            >
+              Reemplazar
             </button>
             <button onClick={() => setShowBrokenBanner(false)} className="shrink-0 text-gray-400 p-1">
               <X className="w-4 h-4" />

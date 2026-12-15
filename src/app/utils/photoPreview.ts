@@ -49,7 +49,10 @@ async function runQueue() {
       const entry = cache.get(src);
       if (!entry) continue;
       entry.started = true;
-      entry.resolve(await Promise.resolve(src).then(generator).catch(() => src as string));
+      const url = await Promise.resolve(src).then(generator).catch(() => null);
+      // Un fallo no se guarda: pudo ser la red, y la próxima petición debe reintentar.
+      if (url === null && cache.get(src) === entry) cache.delete(src);
+      entry.resolve(url ?? src);
     }
   } finally {
     running = false;
@@ -77,14 +80,25 @@ export function getPhotoPreview(src: string): Promise<string> {
  * El marco que la pidió se alejó o se cerró. Si nadie más la espera y aún no
  * había empezado, sale de la cola: al bajar rápido por un álbum largo, las
  * fotos en pantalla no esperan detrás de las cientos que ya pasaron.
+ * `promise`: la que devolvió `getPhotoPreview`; si la copia ya se rehízo desde
+ * entonces, no se toca la nueva.
  */
-export function releasePhotoPreview(src: string): void {
+export function releasePhotoPreview(src: string, promise?: Promise<string>): void {
   const entry = cache.get(src);
-  if (!entry) return;
+  if (!entry || (promise && entry.promise !== promise)) return;
   entry.wanted = Math.max(0, entry.wanted - 1);
   if (entry.wanted > 0 || entry.started) return;
   cache.delete(src);
   queue = queue.filter(s => s !== src);
+}
+
+/** La copia guardada de `src` no se pudo pintar: la próxima petición la rehace. */
+export function forgetPhotoPreview(src: string, badUrl: string): void {
+  const entry = cache.get(src);
+  if (!entry?.started) return;
+  void entry.promise.then(url => {
+    if (url === badUrl && cache.get(src) === entry) cache.delete(src);
+  });
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {

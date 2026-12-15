@@ -1667,6 +1667,7 @@ export default function Creator() {
           initialFileSignatures={fileSignatures.length > 0 ? fileSignatures : undefined}
           isSaving={isSaving}
           failedUploadUrls={failedUploadUrls}
+          uploadedUrlMap={uploadedUrlMap}
         />
       );
     } else if (selectedProduct === 'calendar' && calendarCustomization) {
