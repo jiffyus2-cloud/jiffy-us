@@ -8,10 +8,14 @@ interface ImageCropperProps {
   position: { x: number; y: number; zoom: number; rotation?: number };
   alt?: string;
   onError?: (src: string) => void;
+  /** Elegir otra foto para este marco. */
   onRetry?: (src: string) => void;
+  /** Volver a cargar la misma foto. */
+  onReload?: () => void;
+  onLoad?: () => void;
 }
 
-export default function ImageCropper({ src, position, alt = "Photo", onError, onRetry }: ImageCropperProps) {
+export default function ImageCropper({ src, position, alt = "Photo", onError, onRetry, onReload, onLoad }: ImageCropperProps) {
   const { x = 50, y = 50, zoom = 1, rotation = 0 } = position || {};
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -116,6 +120,7 @@ export default function ImageCropper({ src, position, alt = "Photo", onError, on
         alt={alt}
         className="absolute pointer-events-none"
         style={style}
+        onLoad={onLoad}
         onError={() => {
           setHasError(true);
           // No hay más nada que pintar: marcar como error de una vez para que la
@@ -129,6 +134,15 @@ export default function ImageCropper({ src, position, alt = "Photo", onError, on
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-200 gap-1 z-10">
           <AlertTriangle className="text-orange-400" size={20} />
           <span className="text-[10px] text-gray-500 text-center px-1 leading-tight">No se cargó</span>
+          {onReload && (
+            <button
+              onPointerDown={e => e.stopPropagation()}
+              onClick={e => { e.stopPropagation(); onReload(); }}
+              className="mt-1 text-[10px] bg-white border border-gray-300 rounded px-2 py-0.5 text-gray-600 active:bg-gray-50"
+            >
+              ↻ Reintentar
+            </button>
+          )}
           {onRetry && (
             <button
               onClick={() => onRetry(src)}
