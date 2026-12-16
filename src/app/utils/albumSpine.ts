@@ -10,12 +10,14 @@
 import { ALBUM_BASE_PAGES } from './albumPricing';
 
 /**
- * Grosor del lomo por página, según la tabla del taller:
- *   40 páginas → 0,6 cm · 80 páginas → 1,2 cm · 160 páginas → 2,4 cm
- * Los tres puntos caen en la misma recta (0,015 cm por página), así que los
- * números intermedios se interpolan sobre ella.
+ * Ecuación del taller para el grosor del lomo:
+ *   lomo (cm) = 0,014 × número de hojas + 0,5
+ * Una hoja va impresa por las dos caras, así que son 2 páginas del álbum:
+ *   40 páginas → 0,78 cm · 80 páginas → 1,06 cm · 160 páginas → 1,62 cm
  */
-export const SPINE_CM_PER_PAGE = 0.6 / 40;
+export const SPINE_CM_PER_SHEET = 0.014;
+export const SPINE_BASE_CM = 0.5;
+export const PAGES_PER_SHEET = 2;
 
 /**
  * El texto del lomo arranca a 1,5 cm del borde superior en todos los tamaños
@@ -35,10 +37,13 @@ export const SPINE_FONT_FAMILY = "'Open Sans', sans-serif";
 export const SPINE_FONT_WEIGHT = 700;
 
 /**
- * Ancho del lomo en cm para un álbum de `pageCount` páginas. Sin páginas
- * todavía (personalización, antes de organizar las fotos) se usan las 40 base.
+ * Ancho del lomo en cm para un álbum de `pageCount` páginas, sin mínimo ni
+ * máximo. Una página impar ocupa su propia hoja. Sin páginas todavía
+ * (personalización, antes de organizar las fotos) se usan las 40 base.
  */
 export function getSpineWidthCm(pageCount?: number | null): number {
-  const pages = pageCount && pageCount > 0 ? Math.max(pageCount, ALBUM_BASE_PAGES) : ALBUM_BASE_PAGES;
-  return Math.round(pages * SPINE_CM_PER_PAGE * 100) / 100;
+  const pages = pageCount && pageCount > 0 ? pageCount : ALBUM_BASE_PAGES;
+  const sheets = Math.ceil(pages / PAGES_PER_SHEET);
+  // Redondeo a la milésima solo para quitar el ruido de coma flotante.
+  return Math.round((sheets * SPINE_CM_PER_SHEET + SPINE_BASE_CM) * 1000) / 1000;
 }
