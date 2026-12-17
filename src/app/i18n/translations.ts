@@ -329,6 +329,13 @@ export const translations = {
     'creator.uploadCount': '{done} of {total} photos',
     'creator.uploadPageCount': 'page {page} of {pages} ({done} of {total} photos)',
     'creator.uploadRetrying': 'The connection dropped. Retrying automatically from where it left off; photos already uploaded will not be uploaded again.',
+    'holidayNotice.title': 'Important holiday notice',
+    'holidayNotice.christmasLead': 'Orders placed now will not be ready by December 24.',
+    'holidayNotice.christmasBody': 'The last day to order for Christmas was December 13.',
+    'holidayNotice.closedLead': 'We are still taking orders!',
+    'holidayNotice.closedBody': 'However, production will be closed from December 27 to January 10, so delivery times will be longer than usual.',
+    'holidayNotice.thanks': 'Thank you for your patience. Happy holidays!',
+    'holidayNotice.ok': 'Got it',
     'creator.mobileDataNotice': 'If you are on mobile data, uploading your photos may take longer. Keep this screen open until it finishes.',
   },
   es: {
@@ -652,6 +659,13 @@ export const translations = {
     'creator.uploadCount': '{done} de {total} fotos',
     'creator.uploadPageCount': 'página {page} de {pages} ({done} de {total} fotos)',
     'creator.uploadRetrying': 'Se interrumpió la conexión. Reintentando solo desde donde quedó; las fotos ya subidas no se vuelven a subir.',
+    'holidayNotice.title': 'Aviso importante de fin de año',
+    'holidayNotice.christmasLead': 'Los pedidos que hagas ahora no estarán listos para el 24 de diciembre.',
+    'holidayNotice.christmasBody': 'La fecha límite para pedir a tiempo para Navidad fue el 13 de diciembre.',
+    'holidayNotice.closedLead': '¡Seguimos recibiendo pedidos!',
+    'holidayNotice.closedBody': 'Pero producción estará cerrada del 27 de diciembre al 10 de enero, así que los tiempos de entrega serán más largos de lo normal.',
+    'holidayNotice.thanks': 'Gracias por tu paciencia. ¡Felices fiestas!',
+    'holidayNotice.ok': 'Entendido',
     'creator.mobileDataNotice': 'Si estás usando datos móviles, la subida de tus fotos puede tardar más de lo normal. Mantén esta pantalla abierta hasta que termine.',
   }
 };

@@ -8,6 +8,7 @@ import type { PageEditMode } from './PageCropWorkspace';
 import CalendarCustomization, { CalendarCustomizationOptions } from './CalendarCustomization';
 import CalendarOrganizer from './CalendarOrganizer';
 import DraftPromptModal from './DraftPromptModal';
+import HolidayNoticeModal from './HolidayNoticeModal';
 import CustomAlbumInfo, { CustomAlbumSize } from './CustomAlbumInfo';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -1926,6 +1927,10 @@ export default function Creator() {
           </div>
         </div>
       )}
+
+      {/* Aviso de fin de año (se apaga solo el 11 de enero de 2027). No sale al
+          editar un pedido desde el panel del dueño. */}
+      <HolidayNoticeModal disabled={!!location.state?.adminEditOrder || !!adminEdit} />
 
       <DraftPromptModal
         isOpen={showDraftPrompt}
