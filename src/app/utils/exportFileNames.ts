@@ -36,3 +36,48 @@ export const buildExportPrefix = (params: {
   lastEditedAt?: string | null;
 }): string =>
   [getClientInitials(params.clientName), params.productCode, formatExportDate(params.lastEditedAt)].join('_');
+
+export type AlbumPdfPart = 'cover' | 'inner';
+
+const ALBUM_PDF_PART_LABEL: Record<AlbumPdfPart, string> = {
+  cover: 'carátula',
+  inner: 'páginas internas',
+};
+
+/** Quita los caracteres que Windows/macOS no aceptan en un nombre de archivo y junta espacios. */
+const cleanForFileName = (s: string): string =>
+  s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
+
+/**
+ * Nombre de los PDF de impresión de un álbum:
+ * `Esteban Carbonell - carátula - álbum 30x30.pdf`
+ * `Esteban Carbonell - páginas internas - álbum 30x30.pdf`
+ */
+export const buildAlbumPdfFileName = (params: {
+  clientName?: string | null;
+  part: AlbumPdfPart;
+  widthCm: number;
+  heightCm: number;
+}): string => {
+  const name = cleanForFileName(String(params.clientName || '')) || 'Sin nombre';
+  return `${name} - ${ALBUM_PDF_PART_LABEL[params.part]} - álbum ${params.widthCm}x${params.heightCm}.pdf`;
+};
+
+/** Medida en cm con "_" como separador decimal: 12.5 → "12_5". */
+const formatCm = (n: number): string => String(n).replace('.', '_');
+
+/**
+ * Nombre del PDF de impresión de un calendario:
+ * `Esteban Carbonell - calendario de escritorio 12_5x17_5.pdf`
+ * `Esteban Carbonell - calendario de pared 30x22.pdf`
+ */
+export const buildCalendarPdfFileName = (params: {
+  clientName?: string | null;
+  calendarType: 'desk' | 'wall';
+  widthCm: number;
+  heightCm: number;
+}): string => {
+  const name = cleanForFileName(String(params.clientName || '')) || 'Sin nombre';
+  const kind = params.calendarType === 'wall' ? 'pared' : 'escritorio';
+  return `${name} - calendario de ${kind} ${formatCm(params.widthCm)}x${formatCm(params.heightCm)}.pdf`;
+};
