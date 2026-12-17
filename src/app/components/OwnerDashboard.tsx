@@ -63,7 +63,7 @@ const BACK_LOGO_BOTTOM_RATIO = 0.8  / 19; // borde inferior del panel → pie de
 // --- CONTEXTO DE LA TIENDA ---
 import { useStoreConfig, StoreConfig } from '../context/StoreConfigContext';
 import { pickStoreConfig } from '../utils/storeConfigState';
-import { buildExportPrefix } from '../utils/exportFileNames';
+import { buildAlbumPdfFileName, buildCalendarPdfFileName, buildExportPrefix } from '../utils/exportFileNames';
 import { findPaidDuplicateDrafts } from '../utils/paidDuplicateDrafts';
 import { isArchivedDelivery, deliveredAtMs, DELIVERED_VISIBLE_DAYS } from '../utils/deliveredArchive';
 
@@ -102,6 +102,28 @@ const getExportPrefix = (order: Order): string =>
     productCode: getDimensions(order).isCalendar ? 'YC' : 'ALB',
     lastEditedAt: order.updatedAt || order.createdAt,
   });
+
+/** Nombre de los PDF de impresión del álbum: `Esteban Carbonell - carátula - álbum 30x30.pdf`. */
+const getAlbumPdfName = (order: Order, part: 'cover' | 'inner'): string => {
+  const { wCm, hCm } = getDimensions(order);
+  return buildAlbumPdfFileName({
+    clientName: order.shippingAddress?.name || order.customerName || order.billingAddress?.name,
+    part,
+    widthCm: wCm,
+    heightCm: hCm,
+  });
+};
+
+/** Nombre del PDF de impresión del calendario: `Esteban Carbonell - calendario de escritorio 12_5x17_5.pdf`. */
+const getCalendarPdfName = (order: Order): string => {
+  const { wCm, hCm } = getDimensions(order);
+  return buildCalendarPdfFileName({
+    clientName: order.shippingAddress?.name || order.customerName || order.billingAddress?.name,
+    calendarType: normalizeCalendarType(order.customization?.type),
+    widthCm: wCm,
+    heightCm: hCm,
+  });
+};
 
 const formatDateTime = (iso?: string): string =>
   iso ? format(new Date(iso), "d MMM yyyy, HH:mm", { locale: es }) : '—';
@@ -1216,7 +1238,7 @@ const OwnerDashboard: React.FC = () => {
       if (isCalendar) {
         try {
           const pdfBlob = await generateCalendarPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress }); }, job);
-          folder.file(`${getExportPrefix(order)}_Impresion_Calendario_${order.id}_300DPI.pdf`, pdfBlob);
+          folder.file(getCalendarPdfName(order), pdfBlob);
         } catch (pdfError) {
           console.error("Error al generar PDF de calendario:", pdfError);
           alert(`Advertencia: el PDF del calendario NO se incluyó porque no se pudo generar completo.\n\n${pdfFailureReason(pdfError)}\n\nEl resto del ZIP se descargará normalmente.`);
@@ -1227,7 +1249,7 @@ const OwnerDashboard: React.FC = () => {
         // PDF 1: Portada — independiente del interior
         try {
           const coverBlob = await generateCoverPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: Math.round(progress * 0.3) }); }, job);
-          folder.file(`${getExportPrefix(order)}_Impresion_Portada_${order.id}_300DPI.pdf`, coverBlob);
+          folder.file(getAlbumPdfName(order, 'cover'), coverBlob);
         } catch (coverError) {
           console.error("Error al generar PDF de portada:", coverError);
           pdfErrors.push(`portada — ${pdfFailureReason(coverError)}`);
@@ -1236,7 +1258,7 @@ const OwnerDashboard: React.FC = () => {
         // PDF 2: Interior — se intenta siempre, independientemente del resultado de la portada
         try {
           const innerBlob = await generateInnerPagesPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: 30 + Math.round(progress * 0.7) }); }, job);
-          folder.file(`${getExportPrefix(order)}_Impresion_Interior_${order.id}_300DPI.pdf`, innerBlob);
+          folder.file(getAlbumPdfName(order, 'inner'), innerBlob);
         } catch (innerError) {
           console.error("Error al generar PDF de páginas interiores:", innerError);
           pdfErrors.push(`páginas interiores — ${pdfFailureReason(innerError)}`);
@@ -1275,7 +1297,7 @@ const OwnerDashboard: React.FC = () => {
       if (isCalendar) {
         try {
           const pdfBlob = await generateCalendarPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress }); }, job);
-          folder.file(`${getExportPrefix(order)}_Impresion_Calendario_${order.id}_300DPI.pdf`, pdfBlob);
+          folder.file(getCalendarPdfName(order), pdfBlob);
           pdfCount++;
         } catch (pdfError) {
           console.error("Error al generar PDF de calendario:", pdfError);
@@ -1289,7 +1311,7 @@ const OwnerDashboard: React.FC = () => {
         const pdfErrors: string[] = [];
         try {
           const coverBlob = await generateCoverPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: Math.round(progress * 0.3) }); }, job);
-          folder.file(`${getExportPrefix(order)}_Impresion_Portada_${order.id}_300DPI.pdf`, coverBlob);
+          folder.file(getAlbumPdfName(order, 'cover'), coverBlob);
           pdfCount++;
         } catch (coverError) {
           console.error("Error al generar PDF de portada:", coverError);
@@ -1297,7 +1319,7 @@ const OwnerDashboard: React.FC = () => {
         }
         try {
           const innerBlob = await generateInnerPagesPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: 30 + Math.round(progress * 0.7) }); }, job);
-          folder.file(`${getExportPrefix(order)}_Impresion_Interior_${order.id}_300DPI.pdf`, innerBlob);
+          folder.file(getAlbumPdfName(order, 'inner'), innerBlob);
           pdfCount++;
         } catch (innerError) {
           console.error("Error al generar PDF de páginas interiores:", innerError);
