@@ -26,6 +26,7 @@ const GROUPS: Array<{ prefix: string; label: string }> = [
   { prefix: 'faq.', label: 'Preguntas frecuentes' },
   { prefix: 'footer.', label: 'Pie de página' },
   { prefix: 'product.', label: 'Elige tu producto' },
+  { prefix: 'holidayNotice.', label: 'Aviso de fin de año' },
   { prefix: 'details.', label: 'Ficha de producto' },
   { prefix: 'customAlbum.', label: 'Álbum Personalizado' },
   { prefix: 'step.', label: 'Pasos de la creación' },
