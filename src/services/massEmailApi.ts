@@ -150,8 +150,8 @@ export function newCampaignId(): string {
 
 // ─── Correos automáticos de pedido ───────────────────────────────────────────
 
-export type OrderEmailEvent = 'paid' | 'en_produccion' | 'enviado' | 'entregado';
-export const ORDER_EMAIL_EVENTS: OrderEmailEvent[] = ['paid', 'en_produccion', 'enviado', 'entregado'];
+export type OrderEmailEvent = 'paid' | 'en_produccion' | 'enviado' | 'listo_recoger' | 'entregado';
+export const ORDER_EMAIL_EVENTS: OrderEmailEvent[] = ['paid', 'en_produccion', 'enviado', 'listo_recoger', 'entregado'];
 
 export interface OrderEmailTemplate {
   enabled: boolean;

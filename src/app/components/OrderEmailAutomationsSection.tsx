@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, CheckCircle2, Eye, FlaskConical, Loader2, RefreshCw, Save, X,
-  CreditCard, Factory, Truck, PackageCheck,
+  CreditCard, Factory, Truck, Store, PackageCheck,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -16,7 +16,7 @@ import {
 import { TemplateBar } from './EmailCampaignsSection';
 import EmailImageButton from './EmailImageButton';
 
-/** Plantillas guardadas (las mismas que en Campañas), compartidas por las cuatro tarjetas. */
+/** Plantillas guardadas (las mismas que en Campañas), compartidas por todas las tarjetas. */
 interface TemplatesState {
   list: EmailTemplate[];
   loading: boolean;
@@ -27,16 +27,32 @@ interface TemplatesState {
 /**
  * Sub-pestaña «Automáticos» de Correos: un correo por cada paso del pedido.
  * Pagado lo dispara el backend al confirmar el pago (Stripe o Nequi); los demás,
- * el tablero de pedidos al mover la tarjeta. Cada pedido recibe cada correo una
+ * el tablero de pedidos al mover la tarjeta. Al pasar a «Enviado», el backend elige
+ * «En camino» o «Listo para recoger» según cómo recibe el cliente. Cada pedido recibe cada correo una
  * sola vez.
  */
 
 export const EVENT_INFO: Record<OrderEmailEvent, { label: string; when: string; icon: React.ReactNode; color: string }> = {
   paid:          { label: 'Compra confirmada', when: 'Cuando se confirma el pago del pedido.', icon: <CreditCard className="w-4 h-4" />, color: 'bg-green-100 text-green-700' },
   en_produccion: { label: 'En producción',     when: 'Cuando pasas el pedido a «En Producción».', icon: <Factory className="w-4 h-4" />, color: 'bg-blue-100 text-blue-700' },
-  enviado:       { label: 'En camino',          when: 'Cuando marcas el pedido como «Enviado».', icon: <Truck className="w-4 h-4" />, color: 'bg-purple-100 text-purple-700' },
+  enviado:       { label: 'En camino',          when: 'Al marcar «Enviado» un pedido con envío a domicilio.', icon: <Truck className="w-4 h-4" />, color: 'bg-purple-100 text-purple-700' },
+  listo_recoger: { label: 'Listo para recoger', when: 'Al marcar «Enviado» un pedido de recogida en punto.', icon: <Store className="w-4 h-4" />, color: 'bg-amber-100 text-amber-700' },
   entregado:     { label: 'Entregado',          when: 'Cuando marcas el pedido como «Entregado».', icon: <PackageCheck className="w-4 h-4" />, color: 'bg-gray-100 text-gray-700' },
 };
+
+type Templates = Record<OrderEmailEvent, OrderEmailTemplate>;
+
+/**
+ * Mientras «Listo para recoger» no se haya guardado, el backend lo enciende y
+ * apaga junto con «En camino» (resolveTemplates); aquí se refleja lo mismo.
+ */
+export function withSavedTemplate(prev: Templates, event: OrderEmailEvent, t: OrderEmailTemplate): Templates {
+  const next = { ...prev, [event]: t };
+  if (event === 'enviado' && next.listo_recoger && !next.listo_recoger.customized) {
+    next.listo_recoger = { ...next.listo_recoger, enabled: t.enabled };
+  }
+  return next;
+}
 
 function formatDateTime(iso: string): string {
   try { return format(new Date(iso), 'dd MMM yyyy, HH:mm', { locale: es }); } catch { return '—'; }
@@ -50,7 +66,6 @@ const AutomationCard: React.FC<{
   onSaved: (t: OrderEmailTemplate) => void;
 }> = ({ event, saved, adminEmail, templates, onSaved }) => {
   const info = EVENT_INFO[event];
-  const [enabled, setEnabled] = useState(saved.enabled);
   const [subject, setSubject] = useState(saved.subject);
   const [body, setBody] = useState(saved.body);
   const [bodyFormat, setBodyFormat] = useState<EmailBodyFormat>(saved.format);
@@ -63,7 +78,7 @@ const AutomationCard: React.FC<{
   const [currentTemplate, setCurrentTemplate] = useState<EmailTemplate | null>(null);
   const [templateError, setTemplateError] = useState('');
 
-  const dirty = enabled !== saved.enabled || subject !== saved.subject || body !== saved.body || bodyFormat !== saved.format;
+  const dirty = subject !== saved.subject || body !== saved.body || bodyFormat !== saved.format;
   const draft = { subject: subject.trim(), body, format: bodyFormat };
   const templateDirty = !currentTemplate
     || currentTemplate.subject !== subject
@@ -103,12 +118,11 @@ const AutomationCard: React.FC<{
     }
   };
 
-  const save = async (nextEnabled = enabled) => {
+  const save = async (nextEnabled = saved.enabled) => {
     setBusy('save'); setMessage(null);
     try {
       const t = { enabled: nextEnabled, subject: subject.trim(), body, format: bodyFormat };
       await saveOrderEmailTemplate(event, t, adminEmail ?? '');
-      setEnabled(nextEnabled);
       onSaved({ ...t, customized: true });
       setMessage({ kind: 'ok', text: nextEnabled ? 'Guardado. Este correo está activado.' : 'Guardado. Este correo está desactivado.' });
     } catch (e: any) {
@@ -217,6 +231,7 @@ const AutomationCard: React.FC<{
             <p className="text-xs text-gray-400 mt-1">
               Variables: <span className="font-mono">{'{{nombre}}'}</span> (nombre del cliente), <span className="font-mono">{'{{pedido}}'}</span> (código, ej. #A1B2C3D4),{' '}
               <span className="font-mono">{'{{producto}}'}</span> y <span className="font-mono">{'{{enlace}}'}</span> (página «Mis pedidos»).
+              {event === 'listo_recoger' && <> También <span className="font-mono">{'{{punto}}'}</span> (punto de recogida que eligió el cliente).</>}
               {bodyFormat === 'text' && <> El botón Imagen la inserta donde está el cursor, en su propia línea como <span className="font-mono">![descripción](enlace)</span>.</>}
             </p>
           </div>
@@ -319,14 +334,14 @@ const OrderEmailAutomationsSection: React.FC<{ adminEmail?: string }> = ({ admin
         <div className="flex justify-center py-10"><Loader2 className="w-6 h-6 animate-spin text-gray-300" /></div>
       ) : (
         <div className="space-y-3">
-          {ORDER_EMAIL_EVENTS.map(event => (
+          {ORDER_EMAIL_EVENTS.filter(event => templates[event]).map(event => (
             <AutomationCard
               key={event}
               event={event}
               saved={templates[event]}
               adminEmail={adminEmail}
               templates={templatesState}
-              onSaved={t => setTemplates(prev => prev ? { ...prev, [event]: t } : prev)}
+              onSaved={t => setTemplates(prev => prev ? withSavedTemplate(prev, event, t) : prev)}
             />
           ))}
         </div>
