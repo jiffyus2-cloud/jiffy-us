@@ -88,6 +88,21 @@ service cloud.firestore {
       allow read, write: if isOwner();
     }
 
+    // Contraseña del modo de revisión de pedidos (/revision). `review_keys` guarda
+    // un documento cuyo id se deriva de la contraseña: no se puede listar, así que
+    // solo quien la sabe puede encontrarlo. Se crean juntos una sola vez y no se
+    // pueden cambiar desde la app (para cambiarla: borrar ambos en la consola).
+    match /review_access/config {
+      allow get: if isOwner();
+      allow create: if isOwner()
+        && request.resource.data.keys().hasOnly(['salt', 'iterations', 'createdAt']);
+    }
+    match /review_keys/{key} {
+      allow get: if isOwner();
+      allow create: if isOwner()
+        && !exists(/databases/$(database)/documents/review_access/config);
+    }
+
     // MCP API keys — owner-only
     match /mcp_api_keys/{keyId} {
       allow read, write: if isOwner();

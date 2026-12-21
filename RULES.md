@@ -57,6 +57,12 @@ en la consola que no están en el repo, este comando los borra.
   checkout tiene que poder comprobar **un** código sin sesión de administración,
   pero nadie debe poder descargarse el catálogo entero de códigos.
 - `mcp_api_keys`: solo el dueño.
+- `review_access/config` y `review_keys/{clave}`: contraseña del modo de revisión
+  de pedidos (`/revision`). El id de `review_keys` se deriva de la contraseña
+  (PBKDF2) y la colección no se puede listar. Se crean una sola vez, desde la
+  propia página; para cambiar la contraseña hay que borrar los dos documentos en
+  la consola de Firebase y volver a entrar en `/revision`. Es una segunda capa
+  sobre la **página**: la cuenta del dueño ya puede leer todos los pedidos.
 
 El canje de códigos lo escribe el backend con el SDK de administrador, que **se
 salta las reglas**; por eso no hay ninguna regla que permita a un cliente tocar

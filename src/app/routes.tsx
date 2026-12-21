@@ -14,6 +14,7 @@ import RouteCrash from './components/RouteCrash';
 import ProtectedRoute from './components/ProtectedRoute';
 import { SupportFab } from './components/support/SupportFab';
 import OneclicLabPage, { ONECLIC_LAB_PATH } from './components/oneclic/OneclicLabPage';
+import OrderReviewPage, { ORDER_REVIEW_PATH } from './components/review/OrderReviewPage';
 import LegalPage from './components/legal/LegalPage';
 import { LEGAL_PATHS } from './components/legal/legalContent';
 
@@ -113,6 +114,11 @@ export const router = createBrowserRouter([
     // para probarlo sin exponerlo en el dashboard.
     path: ONECLIC_LAB_PATH,
     element: <OneclicLabPage />,
+  },
+  {
+    // Huérfana a propósito: modo de revisión de pedidos (garantías), con contraseña.
+    path: ORDER_REVIEW_PATH,
+    element: <OrderReviewPage />,
   },
     ],
   },
