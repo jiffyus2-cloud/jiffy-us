@@ -21,6 +21,7 @@ import { buildWhatsAppUrl } from '../config/contact';
 import type { PageVariantId } from '../utils/pageLayouts';
 import { collectDesignPhotos, findBrokenPhotos, describePhotoLocations, isLocalPhotoUrl, type PhotoRef } from '../utils/photoHealth';
 import { getDraft, putDraft, deleteDraft } from '../utils/draftDb';
+import { detectProductType, buildDesignDataFromOrder, restoreAlbumCover } from '../utils/orderDesign';
 import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, assistSessionUid, canResumeAssist, autosaveDelay, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
 import ResumeEditingBanner from './ResumeEditingBanner';
 import LeaveEditorPrompt from './LeaveEditorPrompt';
@@ -60,11 +61,6 @@ interface AdminEditContext {
   /** Pedido ya pagado: se edita sin cambiar el número de páginas ni el estado. */
   paid?: boolean;
 }
-
-const detectProductType = (order: any): ProductType => {
-  const productTypeStr = String(order.productType || order.product?.type || order.product?.id || order.product?.name || '').toLowerCase();
-  return productTypeStr.includes('calendar') || productTypeStr.includes('calendario') ? 'calendar' : 'album';
-};
 
 export default function Creator() {
   const { t } = useLanguage();
@@ -913,46 +909,6 @@ export default function Creator() {
     };
   }, [currentStep]);
 
-  const buildDesignDataFromOrder = (order: any, detectedType: ProductType) => {
-    const photos = detectedType === 'album'
-      ? (order.pages?.map((p: any) => p.images || []) || [])
-      : (order.photos || []);
-
-    // Reconstruir photoCrops desde pages[i].crops (fuente de verdad) con fallback al campo raíz
-    let photoCrops: Record<string, any> = {};
-    if (detectedType === 'album' && order.pages?.length) {
-      order.pages.forEach((page: any, i: number) => {
-        const crops = page.crops || {};
-        Object.keys(crops).forEach(j => {
-          photoCrops[`${i}-${j}`] = crops[Number(j)];
-        });
-      });
-    } else {
-      photoCrops = order.photoCrops || {};
-    }
-    // Completar con el campo raíz si alguna clave falta
-    const rootCrops = order.photoCrops || {};
-    Object.keys(rootCrops).forEach(k => {
-      if (!photoCrops[k]) photoCrops[k] = rootCrops[k];
-    });
-
-    // Construir fileSignatures placeholder desde pages para habilitar detección de duplicados
-    const fileSignatures = detectedType === 'album'
-      ? (order.pages?.map((p: any) => (p.images || []).map((url: string) => url || '')) || [])
-      : [];
-
-    return {
-      photos,
-      photoCrops,
-      fileSignatures,
-      textBoxSlots: order.textBoxSlots || {},
-      pageLayouts: order.pageLayouts || {},
-      pageLayoutVariants: order.pageLayoutVariants || {},
-      customization: order.customization,
-      coverData: order.coverData,
-    };
-  };
-
   const restoreDesignToState = (designData: any, product: any, productType: ProductType) => {
     setPageEditMode('arrange'); // otro álbum: el editor de página vuelve a Diseño
     freshStartRef.current = false;
@@ -968,21 +924,7 @@ export default function Creator() {
 
     if (productType === 'album') {
       setSelectedAlbum(product);
-      let albumCustomization = designData.customization;
-      if (
-        albumCustomization?.coverContent?.coverImage === 'uploaded' &&
-        designData.coverData?.image &&
-        designData.coverData.image !== 'uploaded'
-      ) {
-        albumCustomization = {
-          ...albumCustomization,
-          coverContent: {
-            ...albumCustomization.coverContent,
-            coverImage: designData.coverData.image,
-          },
-        };
-      }
-      setCustomization(albumCustomization);
+      setCustomization(restoreAlbumCover(designData.customization, designData.coverData));
       setPhotos(designData.photos);
       setPhotoCrops(designData.photoCrops || {});
       setFileSignatures(designData.fileSignatures || (designData.photos || []).map((page: string[]) => (page || []).map(() => '')));

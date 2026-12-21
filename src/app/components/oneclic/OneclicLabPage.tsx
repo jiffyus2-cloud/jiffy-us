@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, Navigate, useLocation } from 'react-router';
 import { Bot, Images, LogIn, Plug, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../../hooks/useAuth';
+import { isOwnerEmail } from '../../config/admin';
 import OneclicPanel from './OneclicPanel';
 import AlbumOrderingLab from './AlbumOrderingLab';
 
@@ -18,9 +19,6 @@ import AlbumOrderingLab from './AlbumOrderingLab';
  * correo para no mostrar un panel vacío a quien no sea el dueño.
  */
 export const ONECLIC_LAB_PATH = '/lab/1clic';
-
-/** Mismo correo que `isOwner()` en firestore.rules y `OwnerGuard` en el backend. */
-const OWNER_EMAIL = 'jiffyus2@gmail.com';
 
 const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div className="min-h-screen bg-gray-100">
@@ -66,7 +64,7 @@ const OneclicLabPage: React.FC = () => {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
 
-  if ((user.email || '').toLowerCase() !== OWNER_EMAIL) {
+  if (!isOwnerEmail(user.email)) {
     return (
       <Shell>
         <div className="flex gap-3 p-4 bg-amber-50 border border-amber-200 rounded-xl text-sm text-amber-800">
