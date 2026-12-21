@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { collection, getDocs, Timestamp, doc, deleteDoc, setDoc, query, orderBy, limit, addDoc } from 'firebase/firestore';
+import { collection, getDocs, getDoc, Timestamp, doc, deleteDoc, setDoc, query, orderBy, limit, addDoc } from 'firebase/firestore';
 // Importamos la lógica de Autenticación de Firebase
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from 'firebase/auth';
 import { useNavigate } from 'react-router';
@@ -24,6 +24,8 @@ import { updateOrderStatus, returnOrderToPaid, OrderNotInProductionError, ASSIST
 import OrderDetailsModal from './OrderDetailsModal';
 import OrderPaidSummary from './OrderPaidSummary';
 import OrderCopiesBadge from './OrderCopiesBadge';
+import { OrderDownloadButtons, DownloadQueuePanel } from './DownloadQueue';
+import { downloadQueue, isActiveDownload, type DownloadContext, type DownloadType } from '../utils/downloadQueue';
 import { describeOrderPayment, formatPaymentLine, orderCopies } from '../utils/orderPaymentSummary';
 import { reverseNequiPayment } from '../../services/nequiApi';
 import * as XLSX from 'xlsx';
@@ -90,6 +92,16 @@ interface Order {
   pages?: any[];
   [key: string]: any;
 }
+
+/** Documento de Firestore → pedido, con las fechas como texto ISO. */
+const toOrder = (id: string, data: any): Order => {
+  const normalizeDate = (dateVal: any) => {
+    if (dateVal instanceof Timestamp) return dateVal.toDate().toISOString();
+    if (dateVal && typeof dateVal === 'object' && dateVal.seconds) return new Date(dateVal.seconds * 1000).toISOString();
+    return dateVal;
+  };
+  return { id, ...data, createdAt: normalizeDate(data.createdAt), updatedAt: normalizeDate(data.updatedAt) } as Order;
+};
 
 /** Título de la carátula (nombre del álbum). Los calendarios guardan el nombre del producto. */
 const getAlbumTitle = (order: Order): string =>
@@ -312,16 +324,18 @@ interface PdfJob {
   /** Perfil vigente: pasa a "cuidadoso" en cuanto una página falla y ya no vuelve. */
   profile: CaptureProfile;
   onNote: (note: string | null) => void;
+  /** Se activa al cancelar la descarga: se comprueba entre página y página. */
+  signal: AbortSignal;
 }
 
 const careModeNote = (device: DeviceAssessment) =>
   `Modo cuidadoso${device.reasons.length ? ` (${device.reasons.join(', ')})` : ''}: tardará más, pero el PDF saldrá completo. Mantén esta pestaña abierta.`;
 
-const createPdfJob = (onNote: (note: string | null) => void): PdfJob => {
+const createPdfJob = ({ onNote, signal }: DownloadContext): PdfJob => {
   const device = assessDevice();
   const profile = initialProfileFor(device);
   onNote(profile.name === 'safe' ? careModeNote(device) : null);
-  return { device, profile, onNote };
+  return { device, profile, onNote, signal };
 };
 
 interface PageRenderSpec {
@@ -340,6 +354,7 @@ interface PageRenderSpec {
 async function renderVerifiedPage(job: PdfJob, spec: PageRenderSpec): Promise<Uint8Array> {
   let lastReason = '';
   for (let attempt = 0; attempt < MAX_PAGE_ATTEMPTS; attempt++) {
+    job.signal.throwIfAborted();
     const profile = profileForAttempt(job.profile, attempt, job.device);
     if (attempt > 0) {
       job.onNote(`Reintentando ${spec.label} en modo cuidadoso (intento ${attempt + 1} de ${MAX_PAGE_ATTEMPTS})…`);
@@ -415,6 +430,7 @@ async function assertOrderPhotosLoad(order: Order, job: PdfJob, part: 'cover' | 
     attempts: 4,
     onProgress: (done, all) => job.onNote(`Comprobando que las fotos carguen… ${done}/${all}`),
   });
+  job.signal.throwIfAborted();
   job.onNote(job.profile.name === 'safe' ? careModeNote(job.device) : null);
   if (broken.length > 0) {
     throw new MissingPhotosError(
@@ -437,16 +453,17 @@ const pdfFailureReason = (err: unknown): string => {
  * largas, porque un corte de red de unos segundos tumbaba el PDF de portada
  * (el primero en pedirlas) y al repetir la descarga poco después salía bien.
  */
-async function getFontEmbedCSSWithRetry(job?: PdfJob): Promise<string | undefined> {
+async function getFontEmbedCSSWithRetry(job: PdfJob): Promise<string | undefined> {
   const ROUNDS = 4;
   for (let i = 0; i < ROUNDS; i++) {
+    job.signal.throwIfAborted();
     if (i > 0) {
-      job?.onNote(`Reintentando la descarga de las fuentes del diseño (intento ${i + 1} de ${ROUNDS})…`);
+      job.onNote(`Reintentando la descarga de las fuentes del diseño (intento ${i + 1} de ${ROUNDS})…`);
       await sleep(2000 * i);
     }
     const css = await getCalendarFontEmbedCSS();
     if (css) {
-      if (i > 0) job?.onNote(job.profile.name === 'safe' ? careModeNote(job.device) : null);
+      if (i > 0) job.onNote(job.profile.name === 'safe' ? careModeNote(job.device) : null);
       return css;
     }
   }
@@ -532,24 +549,6 @@ const OwnerDashboard: React.FC = () => {
 
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState<{ orderId: string | null; progress: number }>({ orderId: null, progress: 0 });
-  const [downloadType, setDownloadType] = useState<'pdfs' | 'images' | null>(null);
-  const [isTabHidden, setIsTabHidden] = useState(false);
-  // Aviso bajo la barra de progreso (modo cuidadoso, reintentos).
-  const [downloadNote, setDownloadNote] = useState<string | null>(null);
-
-  // --- Detectar cambio de pestaña durante la descarga ---
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        setIsTabHidden(true);
-      } else {
-        setIsTabHidden(false);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, []);
 
   // --- CONTEXTO GLOBAL DE LA TIENDA ---
   const storeConfig = useStoreConfig();
@@ -571,6 +570,8 @@ const OwnerDashboard: React.FC = () => {
       setIsAuthenticated(!!user);
       setIsAuthChecking(false);
       setCurrentUserEmail(user?.email ?? null);
+      // Sin sesión no se siguen descargando datos de clientes.
+      if (!user) downloadQueue.cancelAll();
     });
     return () => unsubscribe();
   }, []);
@@ -711,6 +712,8 @@ const OwnerDashboard: React.FC = () => {
 
   // 4. Nuevo manejo de Logout
   const handleLogout = async () => {
+    if (downloadQueue.getItems().some(isActiveDownload) &&
+      !window.confirm('Hay descargas en cola y se cancelarán al cerrar sesión. ¿Continuar?')) return;
     const auth = getAuth();
     await signOut(auth);
   };
@@ -750,15 +753,7 @@ const OwnerDashboard: React.FC = () => {
       setFetchError(null);
       const ordersCollection = collection(db, 'orders');
       const orderSnapshot = await getDocs(ordersCollection);
-      const ordersList = orderSnapshot.docs.map(doc => {
-        const data = doc.data();
-        const normalizeDate = (dateVal: any) => {
-          if (dateVal instanceof Timestamp) return dateVal.toDate().toISOString();
-          if (dateVal && typeof dateVal === 'object' && dateVal.seconds) return new Date(dateVal.seconds * 1000).toISOString();
-          return dateVal;
-        };
-        return { id: doc.id, ...data, createdAt: normalizeDate(data.createdAt), updatedAt: normalizeDate(data.updatedAt) } as Order;
-      });
+      const ordersList = orderSnapshot.docs.map(d => toOrder(d.id, d.data()));
 
       const sortedOrders = ordersList.sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
       setOrders(sortedOrders);
@@ -1134,328 +1129,174 @@ const OwnerDashboard: React.FC = () => {
 
   // ==========================================================================
 
-  const handleDownloadZIP = async (order: Order) => {
-    if (downloadProgress.orderId) return;
-    setDownloadProgress({ orderId: order.id, progress: 0 });
-    try {
-      const zip = new JSZip();
-      const folder = zip.folder(`pedido_${order.id}`);
-      if (!folder) throw new Error("No se pudo crear la carpeta en el ZIP.");
+  // Trabajos de la cola (utils/downloadQueue.ts): si no se descarga nada lanzan un
+  // error, y si la descarga sale incompleta devuelven el aviso.
+  const downloadPDFs = async (order: Order, ctx: DownloadContext): Promise<string | null> => {
+    const zip = new JSZip();
+    const folder = zip.folder(`pdfs_${order.id}`);
+    if (!folder) throw new Error("No se pudo crear la carpeta en el ZIP.");
 
-      const { isCalendar, isAlbum } = getDimensions(order);
-      const isTela = order.customization?.coverType === 'Tela' || order.customization?.material === 'Tela';
+    const { isCalendar, isAlbum } = getDimensions(order);
+    const job = createPdfJob(ctx);
+    const pdfErrors: string[] = [];
 
-      folder.file('datos_pedido.json', JSON.stringify(order, null, 2));
-
-      const wb = XLSX.utils.book_new();
-      
-      const resumenData = [{
-        'ID del Pedido': order.id, 'Fecha': new Date(order.createdAt).toLocaleString('es-ES'),
-        'Estado': order.status === 'paid' || order.status === 'mock_paid' ? 'Pagado' : order.status,
-        'Total Pagado ($)': order.total?.toFixed(2), 'Lo pagado': describeOrderPayment(order).lines.map(formatPaymentLine).join(' | '), 'Nombre del Cliente': order.shippingAddress?.name || 'N/A',
-        'Email': order.shippingAddress?.email || 'N/A', 'Dirección de Envío': order.shippingAddress?.address || 'N/A',
-        'Ciudad': order.shippingAddress?.city || 'N/A', 'Código Postal': order.shippingAddress?.zipCode || 'N/A'
-      }];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumenData), "Resumen General");
-
-      const configData = [{
-        'Tipo de Producto': order.product?.name || order.product?.type || 'N/A',
-        'Copias': orderCopies(order),
-        'Formato/Tamaño': order.customization?.size || order.customization?.orientation || 'N/A',
-        'Tipo de Portada': isAlbum ? (isTela ? 'Tela' : 'Papel') : 'N/A',
-        'Papel/Material': order.customization?.paper || order.customization?.material || 'N/A',
-        'Título de Portada': order.coverData?.title || 'N/A', 'Subtítulo': order.coverData?.subtitle || 'N/A',
-        'Año': order.coverData?.year || 'N/A', 'Layout Portada': order.coverData?.layout || 'N/A',
-        'Texto Lomo': !isTela ? (order.coverData?.spineText || order.customization?.coverContent?.spineText || order.coverData?.title || 'N/A') : 'N/A (Tela)'
-      }];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(configData), "Configuración");
-
-      let detallesData: any[] = [];
-      if (order.pages && Array.isArray(order.pages)) {
-        detallesData = order.pages.map((page, i) => ({
-          'Página Número': (page.pageIndex !== undefined ? page.pageIndex : i) + 1,
-          'Layout (Filas/Cols)': page.layout || 'N/A', 'Cantidad de Fotos': Array.isArray(page.images) ? page.images.length : 0,
-          'Textos Incluidos': page.texts && Object.keys(page.texts).length > 0 ? Object.values(page.texts).map((t: any) => `"${t.text}" (${t.fontFamily} ${t.fontSize}px)`).join(' | ') : 'Sin textos'
-        }));
+    if (isCalendar) {
+      try {
+        folder.file(getCalendarPdfName(order), await generateCalendarPDF(order, ctx.onProgress, job));
+      } catch (pdfError) {
+        ctx.signal.throwIfAborted();
+        throw new Error(pdfFailureReason(pdfError));
       }
-      if (detallesData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detallesData), "Detalles del Diseño");
-
-      const imagenesData: any[] = [];
-      if (!isCalendar && order.coverData?.image) {
-        imagenesData.push({
-          'Ubicación': 'Portada', 'Nombre de Archivo en ZIP': 'portada.jpg',
-          'Zoom (Escala)': order.coverData.crop?.zoom?.toFixed(2) || '1.00', 'Posición X (%)': order.coverData.crop?.x?.toFixed(2) || '50.00',
-          'Posición Y (%)': order.coverData.crop?.y?.toFixed(2) || '50.00', 'URL Original': typeof order.coverData.image === 'string' && order.coverData.image.includes('justwhite') ? 'Imagen Blanca (Color Sólido)' : order.coverData.image
-        });
-      }
-      if (order.pages && Array.isArray(order.pages)) {
-        order.pages.forEach((page, pageIndex) => {
-          if (page.images && Array.isArray(page.images)) {
-            page.images.forEach((imgUrl: any, imgIndex: number) => {
-              const crop = page.crops?.[imgIndex] || order.photoCrops?.[`${pageIndex}-${imgIndex}`] || { x: 50, y: 50, zoom: 1 };
-              imagenesData.push({
-                'Ubicación': `Página ${pageIndex + 1}`, 'Nombre de Archivo en ZIP': `pagina_${String(pageIndex + 1).padStart(2, '0')}_foto_${imgIndex + 1}.jpg`,
-                'Zoom (Escala)': crop.zoom?.toFixed(2) || '1.00', 'Posición X (%)': crop.x?.toFixed(2) || '50.00', 'Posición Y (%)': crop.y?.toFixed(2) || '50.00', 'URL Original': typeof imgUrl === 'string' ? imgUrl : 'N/A'
-              });
-            });
-          }
-        });
-      }
-      if (imagenesData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(imagenesData), "Reporte de Imágenes");
-      
-      const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-      folder.file(`${getExportPrefix(order)}_resumen_pedido_${order.id}.xlsx`, excelBuffer);
-
-      const imgFolder = folder.folder('imagenes');
-      if (!imgFolder) throw new Error("No se pudo crear la subcarpeta de imágenes.");
-
-      const fetchImageAsBlob = async (url: string) => {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`Error al descargar la imagen: ${url}`);
-        return res.blob();
-      };
-
-      const imagePromises: Promise<void>[] = [];
-      if (!isCalendar && order.coverData?.image) {
-        let coverUrl = order.coverData.image;
-        if (typeof coverUrl === 'string' && coverUrl.includes('justwhite')) coverUrl = justWhiteImg;
-        imagePromises.push(fetchImageAsBlob(coverUrl).then(blob => { imgFolder.file('portada.jpg', blob); }).catch(e => console.error(`Error descargando portada:`, e)));
-      }
-      if (order.pages && Array.isArray(order.pages)) {
-        order.pages.forEach((page, pageIndex) => {
-          if (page.images && Array.isArray(page.images) && page.images.length > 0) {
-            page.images.forEach((imgUrl: any, imgIndex: number) => {
-              if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
-                imagePromises.push(fetchImageAsBlob(imgUrl).then(blob => { imgFolder.file(`pagina_${String(pageIndex + 1).padStart(2, '0')}_foto_${imgIndex + 1}.jpg`, blob); }).catch(e => console.error(`Error descargando pág ${pageIndex + 1}, foto ${imgIndex + 1}:`, e)));
-              }
-            });
-          }
-        });
-      }
-      await Promise.all(imagePromises);
-
-      const job = createPdfJob(setDownloadNote);
-      if (isCalendar) {
-        try {
-          const pdfBlob = await generateCalendarPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress }); }, job);
-          folder.file(getCalendarPdfName(order), pdfBlob);
-        } catch (pdfError) {
-          console.error("Error al generar PDF de calendario:", pdfError);
-          alert(`Advertencia: el PDF del calendario NO se incluyó porque no se pudo generar completo.\n\n${pdfFailureReason(pdfError)}\n\nEl resto del ZIP se descargará normalmente.`);
-        }
-      } else if (isAlbum) {
-        const pdfErrors: string[] = [];
-
-        // PDF 1: Portada — independiente del interior
-        try {
-          const coverBlob = await generateCoverPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: Math.round(progress * 0.3) }); }, job);
-          folder.file(getAlbumPdfName(order, 'cover'), coverBlob);
-        } catch (coverError) {
-          console.error("Error al generar PDF de portada:", coverError);
-          pdfErrors.push(`portada — ${pdfFailureReason(coverError)}`);
-        }
-
-        // PDF 2: Interior — se intenta siempre, independientemente del resultado de la portada
-        try {
-          const innerBlob = await generateInnerPagesPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: 30 + Math.round(progress * 0.7) }); }, job);
-          folder.file(getAlbumPdfName(order, 'inner'), innerBlob);
-        } catch (innerError) {
-          console.error("Error al generar PDF de páginas interiores:", innerError);
-          pdfErrors.push(`páginas interiores — ${pdfFailureReason(innerError)}`);
-        }
-
-        if (pdfErrors.length > 0) {
-          alert(`Advertencia: estos PDF NO se incluyeron porque no se pudieron generar completos:\n\n• ${pdfErrors.join('\n• ')}\n\nLos demás archivos se incluirán en el ZIP normalmente.`);
-        }
-      }
-      
-      const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `${getExportPrefix(order)}_pedido_${order.id}.zip`);
-      setDownloadNote(null);
-      setTimeout(() => { setDownloadProgress({ orderId: null, progress: 0 }); }, 2000);
-    } catch (error: any) {
-      console.error("Error al descargar el ZIP:", error);
-      alert("Hubo un problema al empaquetar el pedido: " + (error.message || 'Error desconocido'));
-      setDownloadNote(null);
-      setDownloadProgress({ orderId: null, progress: 0 });
-    }
-  };
-
-  const handleDownloadPDFs = async (order: Order) => {
-    if (downloadProgress.orderId) return;
-    setDownloadProgress({ orderId: order.id, progress: 0 });
-    setDownloadType('pdfs');
-    try {
-      const zip = new JSZip();
-      const folder = zip.folder(`pdfs_${order.id}`);
-      if (!folder) throw new Error("No se pudo crear la carpeta en el ZIP.");
-
-      const { isCalendar, isAlbum } = getDimensions(order);
-
-      const job = createPdfJob(setDownloadNote);
+    } else if (isAlbum) {
+      // Portada e interior son independientes: se intenta siempre cada uno.
       let pdfCount = 0;
-      if (isCalendar) {
-        try {
-          const pdfBlob = await generateCalendarPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress }); }, job);
-          folder.file(getCalendarPdfName(order), pdfBlob);
-          pdfCount++;
-        } catch (pdfError) {
-          console.error("Error al generar PDF de calendario:", pdfError);
-          alert(`No se pudo generar el PDF del calendario completo, así que no se descargó.\n\n${pdfFailureReason(pdfError)}`);
-          setDownloadNote(null);
-          setDownloadProgress({ orderId: null, progress: 0 });
-          setDownloadType(null);
-          return;
-        }
-      } else if (isAlbum) {
-        const pdfErrors: string[] = [];
-        try {
-          const coverBlob = await generateCoverPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: Math.round(progress * 0.3) }); }, job);
-          folder.file(getAlbumPdfName(order, 'cover'), coverBlob);
-          pdfCount++;
-        } catch (coverError) {
-          console.error("Error al generar PDF de portada:", coverError);
-          pdfErrors.push(`portada — ${pdfFailureReason(coverError)}`);
-        }
-        try {
-          const innerBlob = await generateInnerPagesPDF(order, (progress) => { setDownloadProgress({ orderId: order.id, progress: 30 + Math.round(progress * 0.7) }); }, job);
-          folder.file(getAlbumPdfName(order, 'inner'), innerBlob);
-          pdfCount++;
-        } catch (innerError) {
-          console.error("Error al generar PDF de páginas interiores:", innerError);
-          pdfErrors.push(`páginas interiores — ${pdfFailureReason(innerError)}`);
-        }
-        if (pdfErrors.length > 0) {
-          alert(`Advertencia: estos PDF NO se incluyeron porque no se pudieron generar completos:\n\n• ${pdfErrors.join('\n• ')}`);
-        }
+      try {
+        const coverBlob = await generateCoverPDF(order, (progress) => ctx.onProgress(Math.round(progress * 0.3)), job);
+        folder.file(getAlbumPdfName(order, 'cover'), coverBlob);
+        pdfCount++;
+      } catch (coverError) {
+        ctx.signal.throwIfAborted();
+        console.error("Error al generar PDF de portada:", coverError);
+        pdfErrors.push(`portada — ${pdfFailureReason(coverError)}`);
       }
-
+      try {
+        const innerBlob = await generateInnerPagesPDF(order, (progress) => ctx.onProgress(30 + Math.round(progress * 0.7)), job);
+        folder.file(getAlbumPdfName(order, 'inner'), innerBlob);
+        pdfCount++;
+      } catch (innerError) {
+        ctx.signal.throwIfAborted();
+        console.error("Error al generar PDF de páginas interiores:", innerError);
+        pdfErrors.push(`páginas interiores — ${pdfFailureReason(innerError)}`);
+      }
       // Ningún PDF salió completo: no descargar un ZIP vacío.
-      if (pdfCount === 0) {
-        setDownloadNote(null);
-        setDownloadProgress({ orderId: null, progress: 0 });
-        setDownloadType(null);
-        return;
-      }
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `${getExportPrefix(order)}_pdfs_pedido_${order.id}.zip`);
-      setDownloadNote(null);
-      setTimeout(() => { setDownloadProgress({ orderId: null, progress: 0 }); setDownloadType(null); }, 2000);
-    } catch (error: any) {
-      console.error("Error al descargar PDFs:", error);
-      alert("Hubo un problema al generar los PDFs: " + (error.message || 'Error desconocido'));
-      setDownloadNote(null);
-      setDownloadProgress({ orderId: null, progress: 0 });
-      setDownloadType(null);
+      if (pdfCount === 0) throw new Error(`• ${pdfErrors.join('\n• ')}`);
+    } else {
+      throw new Error('Este producto no tiene PDF de impresión.');
     }
+
+    const content = await zip.generateAsync({ type: 'blob' });
+    ctx.signal.throwIfAborted();
+    saveAs(content, `${getExportPrefix(order)}_pdfs_pedido_${order.id}.zip`);
+    return pdfErrors.length > 0 ? `No se incluyó:\n• ${pdfErrors.join('\n• ')}` : null;
   };
 
-  const handleDownloadImagesExcel = async (order: Order) => {
-    if (downloadProgress.orderId) return;
-    setDownloadProgress({ orderId: order.id, progress: 0 });
-    setDownloadType('images');
-    try {
-      const zip = new JSZip();
-      const folder = zip.folder(`imagenes_${order.id}`);
-      if (!folder) throw new Error("No se pudo crear la carpeta en el ZIP.");
+  const downloadImagesExcel = async (order: Order, ctx: DownloadContext): Promise<string | null> => {
+    const zip = new JSZip();
+    const folder = zip.folder(`imagenes_${order.id}`);
+    if (!folder) throw new Error("No se pudo crear la carpeta en el ZIP.");
 
-      const { isCalendar, isAlbum } = getDimensions(order);
-      const isTela = order.customization?.coverType === 'Tela' || order.customization?.material === 'Tela';
+    const { isCalendar, isAlbum } = getDimensions(order);
+    const isTela = order.customization?.coverType === 'Tela' || order.customization?.material === 'Tela';
 
-      // Excel
-      const wb = XLSX.utils.book_new();
-      const resumenData = [{
-        'ID del Pedido': order.id, 'Fecha': new Date(order.createdAt).toLocaleString('es-ES'),
-        'Estado': order.status === 'paid' || order.status === 'mock_paid' ? 'Pagado' : order.status,
-        'Total Pagado ($)': order.total?.toFixed(2), 'Lo pagado': describeOrderPayment(order).lines.map(formatPaymentLine).join(' | '), 'Nombre del Cliente': order.shippingAddress?.name || 'N/A',
-        'Email': order.shippingAddress?.email || 'N/A', 'Dirección de Envío': order.shippingAddress?.address || 'N/A',
-        'Ciudad': order.shippingAddress?.city || 'N/A', 'Código Postal': order.shippingAddress?.zipCode || 'N/A'
-      }];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumenData), "Resumen General");
-      const configData = [{
-        'Tipo de Producto': order.product?.name || order.product?.type || 'N/A',
-        'Copias': orderCopies(order),
-        'Formato/Tamaño': order.customization?.size || order.customization?.orientation || 'N/A',
-        'Tipo de Portada': isAlbum ? (isTela ? 'Tela' : 'Papel') : 'N/A',
-        'Papel/Material': order.customization?.paper || order.customization?.material || 'N/A',
-        'Título de Portada': order.coverData?.title || 'N/A', 'Subtítulo': order.coverData?.subtitle || 'N/A',
-        'Año': order.coverData?.year || 'N/A', 'Layout Portada': order.coverData?.layout || 'N/A',
-        'Texto Lomo': !isTela ? (order.coverData?.spineText || order.customization?.coverContent?.spineText || order.coverData?.title || 'N/A') : 'N/A (Tela)'
-      }];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(configData), "Configuración");
-      let detallesData: any[] = [];
-      if (order.pages && Array.isArray(order.pages)) {
-        detallesData = order.pages.map((page, i) => ({
-          'Página Número': (page.pageIndex !== undefined ? page.pageIndex : i) + 1,
-          'Layout (Filas/Cols)': page.layout || 'N/A', 'Cantidad de Fotos': Array.isArray(page.images) ? page.images.length : 0,
-          'Textos Incluidos': page.texts && Object.keys(page.texts).length > 0 ? Object.values(page.texts).map((t: any) => `"${t.text}" (${t.fontFamily} ${t.fontSize}px)`).join(' | ') : 'Sin textos'
-        }));
-      }
-      if (detallesData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detallesData), "Detalles del Diseño");
-      const imagenesData: any[] = [];
-      if (!isCalendar && order.coverData?.image) {
-        imagenesData.push({
-          'Ubicación': 'Portada', 'Nombre de Archivo en ZIP': 'portada.jpg',
-          'Zoom (Escala)': order.coverData.crop?.zoom?.toFixed(2) || '1.00', 'Posición X (%)': order.coverData.crop?.x?.toFixed(2) || '50.00',
-          'Posición Y (%)': order.coverData.crop?.y?.toFixed(2) || '50.00', 'URL Original': typeof order.coverData.image === 'string' && order.coverData.image.includes('justwhite') ? 'Imagen Blanca (Color Sólido)' : order.coverData.image
-        });
-      }
-      if (order.pages && Array.isArray(order.pages)) {
-        order.pages.forEach((page, pageIndex) => {
-          if (page.images && Array.isArray(page.images)) {
-            page.images.forEach((imgUrl: any, imgIndex: number) => {
-              const crop = page.crops?.[imgIndex] || order.photoCrops?.[`${pageIndex}-${imgIndex}`] || { x: 50, y: 50, zoom: 1 };
-              imagenesData.push({
-                'Ubicación': `Página ${pageIndex + 1}`, 'Nombre de Archivo en ZIP': `pagina_${String(pageIndex + 1).padStart(2, '0')}_foto_${imgIndex + 1}.jpg`,
-                'Zoom (Escala)': crop.zoom?.toFixed(2) || '1.00', 'Posición X (%)': crop.x?.toFixed(2) || '50.00', 'Posición Y (%)': crop.y?.toFixed(2) || '50.00', 'URL Original': typeof imgUrl === 'string' ? imgUrl : 'N/A'
-              });
-            });
-          }
-        });
-      }
-      if (imagenesData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(imagenesData), "Reporte de Imágenes");
-      const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-      folder.file(`${getExportPrefix(order)}_resumen_pedido_${order.id}.xlsx`, excelBuffer);
-
-      // Imágenes
-      const imgFolder = folder.folder('imagenes');
-      if (!imgFolder) throw new Error("No se pudo crear la subcarpeta de imágenes.");
-      const fetchImageAsBlob = async (url: string) => {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`Error al descargar la imagen: ${url}`);
-        return res.blob();
-      };
-      const imagePromises: Promise<void>[] = [];
-      if (!isCalendar && order.coverData?.image) {
-        let coverUrl = order.coverData.image;
-        if (typeof coverUrl === 'string' && coverUrl.includes('justwhite')) coverUrl = justWhiteImg;
-        imagePromises.push(fetchImageAsBlob(coverUrl).then(blob => { imgFolder.file('portada.jpg', blob); }).catch(e => console.error('Error descargando portada:', e)));
-      }
-      if (order.pages && Array.isArray(order.pages)) {
-        order.pages.forEach((page, pageIndex) => {
-          if (page.images && Array.isArray(page.images) && page.images.length > 0) {
-            page.images.forEach((imgUrl: any, imgIndex: number) => {
-              if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
-                imagePromises.push(fetchImageAsBlob(imgUrl).then(blob => { imgFolder.file(`pagina_${String(pageIndex + 1).padStart(2, '0')}_foto_${imgIndex + 1}.jpg`, blob); }).catch(e => console.error(`Error descargando pág ${pageIndex + 1}, foto ${imgIndex + 1}:`, e)));
-              }
-            });
-          }
-        });
-      }
-      const total = imagePromises.length;
-      let done = 0;
-      await Promise.all(imagePromises.map(p => p.then(() => { done++; setDownloadProgress({ orderId: order.id, progress: Math.round((done / Math.max(total, 1)) * 100) }); })));
-
-      const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `${getExportPrefix(order)}_imagenes_pedido_${order.id}.zip`);
-      setTimeout(() => { setDownloadProgress({ orderId: null, progress: 0 }); setDownloadType(null); }, 2000);
-    } catch (error: any) {
-      console.error("Error al descargar imágenes/Excel:", error);
-      alert("Hubo un problema al empaquetar: " + (error.message || 'Error desconocido'));
-      setDownloadProgress({ orderId: null, progress: 0 });
-      setDownloadType(null);
+    // Excel
+    const wb = XLSX.utils.book_new();
+    const resumenData = [{
+      'ID del Pedido': order.id, 'Fecha': new Date(order.createdAt).toLocaleString('es-ES'),
+      'Estado': order.status === 'paid' || order.status === 'mock_paid' ? 'Pagado' : order.status,
+      'Total Pagado ($)': order.total?.toFixed(2), 'Lo pagado': describeOrderPayment(order).lines.map(formatPaymentLine).join(' | '), 'Nombre del Cliente': order.shippingAddress?.name || 'N/A',
+      'Email': order.shippingAddress?.email || 'N/A', 'Dirección de Envío': order.shippingAddress?.address || 'N/A',
+      'Ciudad': order.shippingAddress?.city || 'N/A', 'Código Postal': order.shippingAddress?.zipCode || 'N/A'
+    }];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumenData), "Resumen General");
+    const configData = [{
+      'Tipo de Producto': order.product?.name || order.product?.type || 'N/A',
+      'Copias': orderCopies(order),
+      'Formato/Tamaño': order.customization?.size || order.customization?.orientation || 'N/A',
+      'Tipo de Portada': isAlbum ? (isTela ? 'Tela' : 'Papel') : 'N/A',
+      'Papel/Material': order.customization?.paper || order.customization?.material || 'N/A',
+      'Título de Portada': order.coverData?.title || 'N/A', 'Subtítulo': order.coverData?.subtitle || 'N/A',
+      'Año': order.coverData?.year || 'N/A', 'Layout Portada': order.coverData?.layout || 'N/A',
+      'Texto Lomo': !isTela ? (order.coverData?.spineText || order.customization?.coverContent?.spineText || order.coverData?.title || 'N/A') : 'N/A (Tela)'
+    }];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(configData), "Configuración");
+    let detallesData: any[] = [];
+    if (order.pages && Array.isArray(order.pages)) {
+      detallesData = order.pages.map((page, i) => ({
+        'Página Número': (page.pageIndex !== undefined ? page.pageIndex : i) + 1,
+        'Layout (Filas/Cols)': page.layout || 'N/A', 'Cantidad de Fotos': Array.isArray(page.images) ? page.images.length : 0,
+        'Textos Incluidos': page.texts && Object.keys(page.texts).length > 0 ? Object.values(page.texts).map((t: any) => `"${t.text}" (${t.fontFamily} ${t.fontSize}px)`).join(' | ') : 'Sin textos'
+      }));
     }
+    if (detallesData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detallesData), "Detalles del Diseño");
+    const imagenesData: any[] = [];
+    if (!isCalendar && order.coverData?.image) {
+      imagenesData.push({
+        'Ubicación': 'Portada', 'Nombre de Archivo en ZIP': 'portada.jpg',
+        'Zoom (Escala)': order.coverData.crop?.zoom?.toFixed(2) || '1.00', 'Posición X (%)': order.coverData.crop?.x?.toFixed(2) || '50.00',
+        'Posición Y (%)': order.coverData.crop?.y?.toFixed(2) || '50.00', 'URL Original': typeof order.coverData.image === 'string' && order.coverData.image.includes('justwhite') ? 'Imagen Blanca (Color Sólido)' : order.coverData.image
+      });
+    }
+    if (order.pages && Array.isArray(order.pages)) {
+      order.pages.forEach((page, pageIndex) => {
+        if (page.images && Array.isArray(page.images)) {
+          page.images.forEach((imgUrl: any, imgIndex: number) => {
+            const crop = page.crops?.[imgIndex] || order.photoCrops?.[`${pageIndex}-${imgIndex}`] || { x: 50, y: 50, zoom: 1 };
+            imagenesData.push({
+              'Ubicación': `Página ${pageIndex + 1}`, 'Nombre de Archivo en ZIP': `pagina_${String(pageIndex + 1).padStart(2, '0')}_foto_${imgIndex + 1}.jpg`,
+              'Zoom (Escala)': crop.zoom?.toFixed(2) || '1.00', 'Posición X (%)': crop.x?.toFixed(2) || '50.00', 'Posición Y (%)': crop.y?.toFixed(2) || '50.00', 'URL Original': typeof imgUrl === 'string' ? imgUrl : 'N/A'
+            });
+          });
+        }
+      });
+    }
+    if (imagenesData.length > 0) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(imagenesData), "Reporte de Imágenes");
+    const excelBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    folder.file(`${getExportPrefix(order)}_resumen_pedido_${order.id}.xlsx`, excelBuffer);
+
+    // Imágenes
+    const imgFolder = folder.folder('imagenes');
+    if (!imgFolder) throw new Error("No se pudo crear la subcarpeta de imágenes.");
+    const fetchImageAsBlob = async (url: string) => {
+      const res = await fetch(url, { signal: ctx.signal });
+      if (!res.ok) throw new Error(`Error al descargar la imagen: ${url}`);
+      return res.blob();
+    };
+    const imagePromises: Promise<void>[] = [];
+    let failed = 0;
+    if (!isCalendar && order.coverData?.image) {
+      let coverUrl = order.coverData.image;
+      if (typeof coverUrl === 'string' && coverUrl.includes('justwhite')) coverUrl = justWhiteImg;
+      imagePromises.push(fetchImageAsBlob(coverUrl).then(blob => { imgFolder.file('portada.jpg', blob); }).catch(e => { failed++; console.error('Error descargando portada:', e); }));
+    }
+    if (order.pages && Array.isArray(order.pages)) {
+      order.pages.forEach((page, pageIndex) => {
+        if (page.images && Array.isArray(page.images) && page.images.length > 0) {
+          page.images.forEach((imgUrl: any, imgIndex: number) => {
+            if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
+              imagePromises.push(fetchImageAsBlob(imgUrl).then(blob => { imgFolder.file(`pagina_${String(pageIndex + 1).padStart(2, '0')}_foto_${imgIndex + 1}.jpg`, blob); }).catch(e => { failed++; console.error(`Error descargando pág ${pageIndex + 1}, foto ${imgIndex + 1}:`, e); }));
+            }
+          });
+        }
+      });
+    }
+    const total = imagePromises.length;
+    let done = 0;
+    await Promise.all(imagePromises.map(p => p.then(() => { done++; ctx.onProgress(Math.round((done / Math.max(total, 1)) * 100)); })));
+
+    ctx.signal.throwIfAborted();
+    const content = await zip.generateAsync({ type: 'blob' });
+    ctx.signal.throwIfAborted();
+    saveAs(content, `${getExportPrefix(order)}_imagenes_pedido_${order.id}.zip`);
+    return failed > 0 ? `${failed} de ${total} imágenes no se pudieron descargar.` : null;
+  };
+
+  /** Pone la descarga en la cola; se hace cuando terminen las anteriores. */
+  const enqueueDownload = (order: Order, type: DownloadType) => {
+    const client = order.shippingAddress?.name || order.customerName || 'Sin nombre';
+    downloadQueue.enqueue({
+      orderId: order.id,
+      type,
+      label: `${client} · #${order.id.slice(0, 8)}`,
+      run: async (ctx) => {
+        // Puede haber esperado un buen rato: se imprime el pedido como está ahora,
+        // no como estaba al pulsar el botón.
+        const snapshot = await getDoc(doc(db, 'orders', order.id));
+        ctx.signal.throwIfAborted();
+        if (!snapshot.exists()) throw new Error('El pedido ya no existe.');
+        const current = toOrder(snapshot.id, snapshot.data());
+        return type === 'pdfs' ? downloadPDFs(current, ctx) : downloadImagesExcel(current, ctx);
+      },
+    });
   };
 
   if (isAuthChecking) {
@@ -1664,19 +1505,7 @@ const OwnerDashboard: React.FC = () => {
                                   {col.id === 'pagado' && (
                                     <button onClick={() => handleEditPaidOrder(order)} className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors" title="Editar álbum (sin cambiar el número de páginas)" aria-label="Editar álbum"><Pencil className="w-4 h-4" /></button>
                                   )}
-                                  {downloadProgress.orderId === order.id ? (
-                                    <div className="flex-1 flex items-center gap-1.5">
-                                      <div className="flex-1 bg-gray-200 rounded-full h-1.5">
-                                        <div className="bg-emerald-500 h-1.5 rounded-full transition-all" style={{ width: `${downloadProgress.progress}%` }} />
-                                      </div>
-                                      <span className="text-[10px] font-mono text-emerald-600">{downloadProgress.progress}%</span>
-                                    </div>
-                                  ) : (
-                                    <>
-                                      <button onClick={() => handleDownloadPDFs(order)} disabled={downloadProgress.orderId !== null} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors disabled:opacity-50" title="Descargar PDFs de impresión"><FileText className="w-4 h-4" /></button>
-                                      <button onClick={() => handleDownloadImagesExcel(order)} disabled={downloadProgress.orderId !== null} className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50" title="Descargar imágenes y Excel"><Images className="w-4 h-4" /></button>
-                                    </>
-                                  )}
+                                  <OrderDownloadButtons orderId={order.id} onDownload={(type) => enqueueDownload(order, type)} />
                                   {col.nextStatus && (
                                     <button
                                       onClick={() => handleUpdateOrderStatus(order.id, col.nextStatus!)}
@@ -1762,14 +1591,7 @@ const OwnerDashboard: React.FC = () => {
                                   <td className="px-4 py-3 text-center">
                                     <div className="flex items-center justify-center gap-2">
                                       <button onClick={() => handleViewDetails(order)} className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors" title="Ver detalles"><Eye className="w-4 h-4" /></button>
-                                      {downloadProgress.orderId === order.id ? (
-                                        <span className="text-[10px] font-mono text-emerald-600">{downloadProgress.progress}%</span>
-                                      ) : (
-                                        <>
-                                          <button onClick={() => handleDownloadPDFs(order)} disabled={downloadProgress.orderId !== null} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors disabled:opacity-50" title="Descargar PDFs de impresión"><FileText className="w-4 h-4" /></button>
-                                          <button onClick={() => handleDownloadImagesExcel(order)} disabled={downloadProgress.orderId !== null} className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50" title="Descargar imágenes y Excel"><Images className="w-4 h-4" /></button>
-                                        </>
-                                      )}
+                                      <OrderDownloadButtons orderId={order.id} onDownload={(type) => enqueueDownload(order, type)} />
                                     </div>
                                   </td>
                                 </tr>
@@ -1942,19 +1764,7 @@ const OwnerDashboard: React.FC = () => {
                                   <div className="flex items-center justify-center gap-2">
                                     <button onClick={() => handleViewDetails(order)} className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors" title="Ver detalles"><Eye className="w-4 h-4" /></button>
                                     <button onClick={() => handleAssistDraft(order)} className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors" title="Abrir en el editor para asistir al cliente"><Pencil className="w-4 h-4" /></button>
-                                    {downloadProgress.orderId === order.id ? (
-                                      <div className="flex items-center gap-1 px-1">
-                                        <div className="w-12 bg-gray-200 rounded-full h-1.5">
-                                          <div className="bg-emerald-500 h-1.5 rounded-full transition-all" style={{ width: `${downloadProgress.progress}%` }} />
-                                        </div>
-                                        <span className="text-[10px] font-mono text-emerald-600">{downloadProgress.progress}%</span>
-                                      </div>
-                                    ) : (
-                                      <>
-                                        <button onClick={() => handleDownloadPDFs(order)} disabled={downloadProgress.orderId !== null} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors disabled:opacity-50" title="Descargar PDFs de impresión"><FileText className="w-4 h-4" /></button>
-                                        <button onClick={() => handleDownloadImagesExcel(order)} disabled={downloadProgress.orderId !== null} className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50" title="Descargar imágenes y Excel"><Images className="w-4 h-4" /></button>
-                                      </>
-                                    )}
+                                    <OrderDownloadButtons orderId={order.id} onDownload={(type) => enqueueDownload(order, type)} />
                                     <button onClick={() => handleDeleteOrder(order.id)} className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"><Trash2 className="w-4 h-4" /></button>
                                   </div>
                                 </td>
@@ -2402,38 +2212,7 @@ const OwnerDashboard: React.FC = () => {
         )}
       </main>
 
-      {/* Indicador flotante de descarga — visible en cualquier pestaña */}
-      {downloadProgress.orderId && (
-        <div className={`fixed bottom-6 right-6 z-50 bg-white shadow-2xl rounded-2xl px-5 py-4 flex flex-col gap-3 min-w-[280px] transition-all duration-300 ${isTabHidden ? 'border-2 border-amber-400' : 'border border-gray-200'}`}>
-          <div className="flex items-center gap-3">
-            <Loader2 className={`w-5 h-5 animate-spin shrink-0 ${isTabHidden ? 'text-amber-500' : 'text-emerald-500'}`} />
-            <div className="flex-1 min-w-0">
-              <p className={`text-xs font-black uppercase tracking-widest mb-1.5 ${isTabHidden ? 'text-amber-600' : 'text-gray-500'}`}>
-                {isTabHidden ? '⚠ Generación pausada' : downloadType === 'images' ? 'Descargando imágenes…' : 'Generando PDFs…'}
-              </p>
-              <div className="w-full bg-gray-100 rounded-full h-2">
-                <div
-                  className={`h-2 rounded-full transition-all duration-300 ${isTabHidden ? 'bg-amber-400' : 'bg-emerald-500'}`}
-                  style={{ width: `${downloadProgress.progress}%` }}
-                />
-              </div>
-            </div>
-            <span className={`text-sm font-black tabular-nums shrink-0 ${isTabHidden ? 'text-amber-600' : 'text-emerald-600'}`}>
-              {downloadProgress.progress}%
-            </span>
-          </div>
-          {downloadNote && !isTabHidden && (
-            <p className="text-[11px] text-sky-800 bg-sky-50 rounded-xl px-3 py-2 leading-snug max-w-[320px]">
-              {downloadNote}
-            </p>
-          )}
-          {isTabHidden && (
-            <p className="text-[11px] text-amber-700 bg-amber-50 rounded-xl px-3 py-2 leading-snug">
-              El navegador pausa la generación en pestañas inactivas. <strong>Vuelve a esta pestaña</strong> para que continúe.
-            </p>
-          )}
-        </div>
-      )}
+      <DownloadQueuePanel />
 
       <OrderDetailsModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} order={selectedOrder} showFirebaseInfo />
       <footer className="py-6 text-center text-gray-400 text-xs border-t border-gray-100 bg-white">
