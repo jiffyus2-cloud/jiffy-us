@@ -48,19 +48,28 @@ const ALBUM_PDF_PART_LABEL: Record<AlbumPdfPart, string> = {
 const cleanForFileName = (s: string): string =>
   s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim();
 
+/** Lugar del pedido dentro de una compra de varios productos (`index` empieza en 0). */
+export type PurchasePosition = { index: number; count: number };
+
+/** Sufijo de las compras múltiples: el pedido «Compra 1/4» termina en `_1-4` («/» no vale en un archivo). */
+const purchaseSuffix = (purchase?: PurchasePosition | null): string =>
+  purchase && purchase.count > 1 && Number.isInteger(purchase.index) ? `_${purchase.index + 1}-${purchase.count}` : '';
+
 /**
  * Nombre de los PDF de impresión de un álbum:
  * `Esteban Carbonell - carátula - álbum 30x30.pdf`
  * `Esteban Carbonell - páginas internas - álbum 30x30.pdf`
+ * En una compra de varios productos: `Esteban Carbonell - carátula - álbum 30x30_1-4.pdf`
  */
 export const buildAlbumPdfFileName = (params: {
   clientName?: string | null;
   part: AlbumPdfPart;
   widthCm: number;
   heightCm: number;
+  purchase?: PurchasePosition | null;
 }): string => {
   const name = cleanForFileName(String(params.clientName || '')) || 'Sin nombre';
-  return `${name} - ${ALBUM_PDF_PART_LABEL[params.part]} - álbum ${params.widthCm}x${params.heightCm}.pdf`;
+  return `${name} - ${ALBUM_PDF_PART_LABEL[params.part]} - álbum ${params.widthCm}x${params.heightCm}${purchaseSuffix(params.purchase)}.pdf`;
 };
 
 /** Medida en cm con "_" como separador decimal: 12.5 → "12_5". */
@@ -70,14 +79,16 @@ const formatCm = (n: number): string => String(n).replace('.', '_');
  * Nombre del PDF de impresión de un calendario:
  * `Esteban Carbonell - calendario de escritorio 12_5x17_5.pdf`
  * `Esteban Carbonell - calendario de pared 30x22.pdf`
+ * En una compra de varios productos: `Esteban Carbonell - calendario de pared 30x22_1-4.pdf`
  */
 export const buildCalendarPdfFileName = (params: {
   clientName?: string | null;
   calendarType: 'desk' | 'wall';
   widthCm: number;
   heightCm: number;
+  purchase?: PurchasePosition | null;
 }): string => {
   const name = cleanForFileName(String(params.clientName || '')) || 'Sin nombre';
   const kind = params.calendarType === 'wall' ? 'pared' : 'escritorio';
-  return `${name} - calendario de ${kind} ${formatCm(params.widthCm)}x${formatCm(params.heightCm)}.pdf`;
+  return `${name} - calendario de ${kind} ${formatCm(params.widthCm)}x${formatCm(params.heightCm)}${purchaseSuffix(params.purchase)}.pdf`;
 };

@@ -123,6 +123,7 @@ const getAlbumPdfName = (order: Order, part: 'cover' | 'inner'): string => {
     part,
     widthCm: wCm,
     heightCm: hCm,
+    purchase: order.paymentSummary?.group,
   });
 };
 
@@ -134,6 +135,7 @@ const getCalendarPdfName = (order: Order): string => {
     calendarType: normalizeCalendarType(order.customization?.type),
     widthCm: wCm,
     heightCm: hCm,
+    purchase: order.paymentSummary?.group,
   });
 };
 

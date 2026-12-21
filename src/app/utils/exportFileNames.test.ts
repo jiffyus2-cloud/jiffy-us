@@ -69,3 +69,21 @@ describe('buildCalendarPdfFileName', () => {
       .toBe('Esteban Carbonell - calendario de pared 30x22.pdf');
   });
 });
+
+describe('compras de varios productos', () => {
+  const album = { clientName: 'Esteban Carbonell', widthCm: 30, heightCm: 30 };
+
+  it('añade el número del pedido, igual que «Compra 1/4»', () => {
+    expect(buildAlbumPdfFileName({ ...album, part: 'cover', purchase: { index: 0, count: 4 } }))
+      .toBe('Esteban Carbonell - carátula - álbum 30x30_1-4.pdf');
+    expect(buildAlbumPdfFileName({ ...album, part: 'inner', purchase: { index: 3, count: 4 } }))
+      .toBe('Esteban Carbonell - páginas internas - álbum 30x30_4-4.pdf');
+    expect(buildCalendarPdfFileName({ clientName: 'Esteban Carbonell', calendarType: 'desk', widthCm: 12.5, heightCm: 17.5, purchase: { index: 1, count: 4 } }))
+      .toBe('Esteban Carbonell - calendario de escritorio 12_5x17_5_2-4.pdf');
+  });
+
+  it('un pedido suelto no lleva número', () => {
+    expect(buildAlbumPdfFileName({ ...album, part: 'cover', purchase: null })).toBe('Esteban Carbonell - carátula - álbum 30x30.pdf');
+    expect(buildAlbumPdfFileName({ ...album, part: 'cover', purchase: { index: 0, count: 1 } })).toBe('Esteban Carbonell - carátula - álbum 30x30.pdf');
+  });
+});
