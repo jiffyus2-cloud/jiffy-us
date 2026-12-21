@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { AlertTriangle, ArrowLeft, ImageOff, Loader2, RotateCcw, ShieldCheck } from 'lucide-react';
 import AlbumCustomization from '../AlbumCustomization';
 import PhotoOrganizer from '../PhotoOrganizer';
 import CalendarOrganizer from '../CalendarOrganizer';
+import StageMover from './StageMover';
 import { BASE_ALBUM, BASE_CALENDAR } from '../../types/products';
 import { detectProductType, buildDesignDataFromOrder, restoreAlbumCover } from '../../utils/orderDesign';
 import { collectDesignPhotos, describePhotoLocations, findBrokenPhotos } from '../../utils/photoHealth';
@@ -12,11 +13,13 @@ import { storagePhotoQuickStatus } from '../../../services/orderService';
 /**
  * Abre el diseño de un pedido en los mismos componentes del editor, SIN ninguna
  * forma de guardarlo. No reutiliza Creator a propósito: allí hay autoguardado y
- * varias rutas que escriben el pedido. Aquí los cambios viven solo en memoria.
+ * varias rutas que escriben el pedido. Aquí los cambios del diseño viven solo en
+ * memoria; lo único que se guarda es la etapa (StageMover).
  */
 interface ReviewEditorProps {
   order: any;
   onBack: () => void;
+  onOrderChange: (order: any) => void;
 }
 
 const formatDate = (value: any): string => {
@@ -24,7 +27,7 @@ const formatDate = (value: any): string => {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' });
 };
 
-const ReviewEditor: React.FC<ReviewEditorProps> = ({ order, onBack }) => {
+const ReviewEditor: React.FC<ReviewEditorProps> = ({ order, onBack, onOrderChange }) => {
   // Cambiar la versión vuelve a montar el diseño tal como está en el pedido.
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
@@ -76,7 +79,7 @@ const ReviewEditor: React.FC<ReviewEditorProps> = ({ order, onBack }) => {
         <ShieldCheck className="w-5 h-5 text-indigo-300 shrink-0" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-bold truncate">Revisión · {reviewTitle(order)}</p>
-          <p className="text-xs text-indigo-200 truncate">Nada de lo que muevas aquí se guarda</p>
+          <p className="text-xs text-indigo-200 truncate">Los cambios en el diseño no se guardan</p>
         </div>
         <button
           onClick={checkPhotos}
@@ -107,6 +110,8 @@ const ReviewEditor: React.FC<ReviewEditorProps> = ({ order, onBack }) => {
         ))}
       </dl>
 
+      <StageMover order={order} onMoved={onOrderChange} />
+
       {notice && (
         <div role="status" className="max-w-6xl mx-auto px-4 pt-4">
           <div className="flex items-start gap-3 p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-sm text-indigo-900">
@@ -121,7 +126,7 @@ const ReviewEditor: React.FC<ReviewEditorProps> = ({ order, onBack }) => {
         order={order}
         kind={kind}
         brokenUrls={brokenUrls}
-        onFinish={() => setNotice('Estás en modo de revisión: el pedido no se ha modificado.')}
+        onFinish={() => setNotice('Estás en modo de revisión: el diseño del pedido no se ha modificado.')}
       />
     </div>
   );
@@ -135,8 +140,9 @@ interface ReviewDesignProps {
 }
 
 const ReviewDesign: React.FC<ReviewDesignProps> = ({ order, kind, brokenUrls, onFinish }) => {
-  // Copia propia: el editor nunca toca el objeto del pedido cargado.
-  const design = useMemo(() => structuredClone(buildDesignDataFromOrder(order, kind)), [order, kind]);
+  // Copia propia, tomada una vez: el editor nunca toca el pedido cargado, y mover
+  // el pedido de etapa no recarga el diseño que se está mirando.
+  const [design] = useState(() => structuredClone(buildDesignDataFromOrder(order, kind)));
   const [tab, setTab] = useState<'photos' | 'cover'>('photos');
   const [customization, setCustomization] = useState<any>(() =>
     kind === 'album' ? restoreAlbumCover(design.customization, design.coverData) : design.customization);

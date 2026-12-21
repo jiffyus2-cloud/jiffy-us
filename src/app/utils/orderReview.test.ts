@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { filterReviewOrders, toIsoDate } from './orderReview';
 import { deriveReviewKey } from './reviewKey';
+import { stageChange } from './orderStage';
 import { buildDesignDataFromOrder, detectProductType, restoreAlbumCover } from './orderDesign';
 
 describe('búsqueda de pedidos en revisión', () => {
@@ -53,7 +54,32 @@ describe('diseño del pedido', () => {
   });
 });
 
-it('el modo de revisión no tiene ninguna ruta de escritura de pedidos', () => {
+describe('cambio de etapa', () => {
+  const now = '2026-12-21T00:00:00.000Z';
+
+  it('un entregado vuelve a producción y conserva su fecha de entrega en el historial', () => {
+    const change = stageChange({ status: 'entregado', deliveredAt: 'antes', paidStatus: 'paid' }, 'en_produccion', now)!;
+    expect(change.fields).toEqual({ status: 'en_produccion', updatedAt: now });
+    expect(change.entry).toEqual({ from: 'entregado', to: 'en_produccion', at: now, deliveredAt: 'antes' });
+  });
+  it('un entregado antiguo, sin fecha de entrega, guarda su última actualización', () =>
+    expect(stageChange({ status: 'entregado', updatedAt: 'vieja' }, 'en_produccion', now)!.entry.deliveredAt).toBe('vieja'));
+  it('volver a entregar pone la fecha nueva', () =>
+    expect(stageChange({ status: 'enviado' }, 'entregado', now)!.fields.deliveredAt).toBe(now));
+  it('volver a pagado respeta si se cerró sin cobro, y salir de pagado lo recuerda', () => {
+    expect(stageChange({ status: 'enviado', paidStatus: 'mock_paid' }, 'pagado', now)!.fields.status).toBe('mock_paid');
+    expect(stageChange({ status: 'enviado' }, 'pagado', now)!.fields.status).toBe('paid');
+    expect(stageChange({ status: 'mock_paid' }, 'enviado', now)!.fields.paidStatus).toBe('mock_paid');
+  });
+  it('no mueve pedidos sin pagar ni a la misma etapa', () => {
+    for (const status of ['draft', 'saved_draft', 'pending_payment', 'custom_pendiente', undefined]) {
+      expect(stageChange({ status }, 'en_produccion', now)).toBeNull();
+    }
+    expect(stageChange({ status: 'mock_paid' }, 'pagado', now)).toBeNull();
+  });
+});
+
+it('el modo de revisión no puede guardar el diseño de un pedido', () => {
   const dir = join(__dirname, '../components/review');
   for (const file of readdirSync(dir)) {
     expect(readFileSync(join(dir, file), 'utf8'), file)

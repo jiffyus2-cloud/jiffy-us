@@ -1,8 +1,9 @@
 import { db, storage } from '../lib/firebase';
-import { collection, query, where, orderBy, getDocs, doc, getDoc, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, query, where, orderBy, getDocs, doc, getDoc, updateDoc, setDoc, deleteDoc, runTransaction, arrayUnion } from 'firebase/firestore';
 import { ref, uploadString, getDownloadURL, uploadBytesResumable, getMetadata } from 'firebase/storage';
 import { isDecodableImageBlob, quickStatusFromMetadata, type QuickPhotoStatus } from '../app/utils/photoHealth';
 import { SaveCancelledError } from '../app/utils/saveQueue';
+import { stageChange, type OrderStage } from '../app/utils/orderStage';
 
 /**
  * Versión del esquema del documento `orders/{id}`.
@@ -976,6 +977,34 @@ export async function updateOrderStatus(orderId: string, status: string, previou
     ...(status === 'entregado' ? { deliveredAt: now } : {}),
     ...(status === 'en_produccion' && previousStatus && PAID_EDITABLE_STATUSES.includes(previousStatus)
       ? { paidStatus: previousStatus } : {}),
+  });
+}
+
+/** El pedido cambió de estado mientras se revisaba (otra pestaña, el tablero…). */
+export class OrderStageChangedError extends Error {
+  constructor(public status: string) {
+    super(`El pedido cambió de etapa (estado actual: ${status})`);
+    this.name = 'OrderStageChangedError';
+  }
+}
+
+/**
+ * Mueve un pedido pagado a cualquier etapa, también hacia atrás (modo de revisión).
+ * No envía correos y deja el movimiento en `stageHistory`. `expectedStatus` es el
+ * estado que se veía en pantalla: si ya es otro, no se toca nada.
+ * Devuelve el pedido con los cambios aplicados.
+ */
+export async function moveOrderStage(orderId: string, to: OrderStage, expectedStatus: string): Promise<any> {
+  const docRef = doc(db, 'orders', orderId);
+  return runTransaction(db, async tx => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists()) throw new Error('Order not found');
+    const order = snap.data();
+    if (order.status !== expectedStatus) throw new OrderStageChangedError(String(order.status));
+    const change = stageChange(order, to, new Date().toISOString());
+    if (!change) throw new Error(`No se puede pasar de ${order.status} a ${to}`);
+    tx.update(docRef, { ...change.fields, stageHistory: arrayUnion(change.entry) });
+    return { ...order, ...change.fields, stageHistory: [...(order.stageHistory || []), change.entry], id: orderId };
   });
 }
 
