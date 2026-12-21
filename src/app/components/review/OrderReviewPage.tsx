@@ -12,7 +12,7 @@ import ReviewGate from './ReviewGate';
 
 /**
  * Modo de revisión (garantías): abre cualquier pedido en el editor, en cualquier
- * estado y sin poder guardar nada. Ruta huérfana a propósito: no la enlaza nada.
+ * estado y sin poder cambiar el diseño; sí permite moverlo de etapa. Ruta huérfana a propósito: no la enlaza nada.
  *
  * Dos capas: la sesión del dueño (es la que da permiso de lectura en las reglas)
  * y una contraseña propia. El desbloqueo vive solo en memoria: al recargar o
@@ -84,7 +84,19 @@ const ReviewOrders: React.FC<{ onLock: () => void }> = ({ onLock }) => {
     }
   };
 
-  if (selected) return <ReviewEditor key={selected.id} order={selected} onBack={() => setSelected(null)} />;
+  if (selected) {
+    return (
+      <ReviewEditor
+        key={selected.id}
+        order={selected}
+        onBack={() => setSelected(null)}
+        onOrderChange={order => {
+          setSelected(order);
+          setOrders(prev => prev && prev.map(o => (o.id === order.id ? order : o)));
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gray-100">
@@ -93,7 +105,7 @@ const ReviewOrders: React.FC<{ onLock: () => void }> = ({ onLock }) => {
           <ShieldCheck className="w-6 h-6 text-indigo-300 shrink-0" />
           <div className="flex-1 min-w-0">
             <h1 className="text-lg font-bold leading-tight">Revisión de pedidos</h1>
-            <p className="text-xs text-indigo-200">Abre cualquier pedido en el editor sin modificarlo</p>
+            <p className="text-xs text-indigo-200">Mira el diseño de cualquier pedido y muévelo de etapa</p>
           </div>
           <button onClick={onLock} className="flex items-center gap-1.5 px-3 py-2 text-sm font-bold rounded-lg bg-white/10 hover:bg-white/20">
             <Lock className="w-4 h-4" /> Bloquear
