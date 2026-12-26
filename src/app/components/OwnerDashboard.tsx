@@ -20,10 +20,11 @@ import DebugSection from './DebugSection';
 import EmailCampaignsSection from './EmailCampaignsSection';
 import OrderEmailAutomationsSection from './OrderEmailAutomationsSection';
 import { notifyOrderStatusChange } from '../../services/massEmailApi';
-import { updateOrderStatus, returnOrderToPaid, OrderNotInProductionError, ASSISTABLE_DRAFT_STATUSES, isLegacyOrder } from '../../services/orderService';
+import { updateOrderStatus, returnOrderToPaid, OrderNotInProductionError, ASSISTABLE_DRAFT_STATUSES, PAID_EDITABLE_STATUSES, isLegacyOrder } from '../../services/orderService';
 import OrderDetailsModal from './OrderDetailsModal';
 import OrderPaidSummary from './OrderPaidSummary';
 import OrderCopiesBadge from './OrderCopiesBadge';
+import SlotReviewBadge from './SlotReviewBadge';
 import { OrderDownloadButtons, DownloadQueuePanel } from './DownloadQueue';
 import { downloadQueue, isActiveDownload, type DownloadContext, type DownloadType } from '../utils/downloadQueue';
 import { describeOrderPayment, formatPaymentLine, orderCopies } from '../utils/orderPaymentSummary';
@@ -92,6 +93,10 @@ interface Order {
   pages?: any[];
   [key: string]: any;
 }
+
+/** Pedidos cuyo diseño todavía se puede corregir desde el panel. */
+const isEditableOrder = (order: Order): boolean =>
+  ASSISTABLE_DRAFT_STATUSES.includes(order.status) || PAID_EDITABLE_STATUSES.includes(order.status);
 
 /** Documento de Firestore → pedido, con las fechas como texto ISO. */
 const toOrder = (id: string, data: any): Order => {
@@ -1488,7 +1493,10 @@ const OwnerDashboard: React.FC = () => {
                               <div key={order.id} className="bg-white rounded-xl border border-gray-100 p-3 shadow-sm hover:shadow-md transition-shadow">
                                 {/* ID + fecha */}
                                 <div className="flex items-start justify-between mb-2">
-                                  <span className="text-xs font-mono font-bold text-gray-700">#{order.id.slice(0, 8)}</span>
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="text-xs font-mono font-bold text-gray-700">#{order.id.slice(0, 8)}</span>
+                                    {isEditableOrder(order) && <SlotReviewBadge order={order} onClick={() => handleViewDetails(order)} />}
+                                  </span>
                                   <span className="text-[10px] text-gray-400">{format(new Date(order.createdAt), "d MMM yyyy", { locale: es })}</span>
                                 </div>
                                 {/* Cliente */}
@@ -1733,7 +1741,10 @@ const OwnerDashboard: React.FC = () => {
                               <tr key={order.id} className="hover:bg-gray-50/50 transition-colors">
                                 <td className="px-4 py-3 max-w-[220px]">
                                   <p className="text-sm font-semibold text-gray-900 truncate" title={getAlbumTitle(order) || undefined}>{getAlbumTitle(order) || <span className="text-gray-400 font-normal">Sin título</span>}</p>
-                                  <p className="text-xs font-mono text-gray-400">#{order.id.slice(0, 8)}</p>
+                                  <div className="flex items-center gap-1.5 text-xs font-mono text-gray-400">
+                                    #{order.id.slice(0, 8)}
+                                    <SlotReviewBadge order={order} onClick={() => handleViewDetails(order)} />
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3">
                                   <p className="text-sm font-semibold text-gray-900">{order.shippingAddress?.name || order.customerName || 'Sin nombre'}</p>
@@ -2216,7 +2227,7 @@ const OwnerDashboard: React.FC = () => {
 
       <DownloadQueuePanel />
 
-      <OrderDetailsModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} order={selectedOrder} showFirebaseInfo />
+      <OrderDetailsModal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} order={selectedOrder} showFirebaseInfo reviewSlots={!!selectedOrder && isEditableOrder(selectedOrder)} />
       <footer className="py-6 text-center text-gray-400 text-xs border-t border-gray-100 bg-white">
         © {new Date().getFullYear()} Photo Album Creator - Panel de Control Seguro
       </footer>

@@ -80,7 +80,9 @@ export const AlbumPageSlots: React.FC<{
   slots: AlbumPageSlot[];
   renderSlot?: (slot: AlbumPageSlot, index: number) => React.ReactNode;
   renderPhoto?: (photo: string, crop: PhotoCrop) => React.ReactNode;
-}> = ({ slots, renderSlot, renderPhoto }) => (
+  /** Marca encima del marco (p. ej. el aviso de revisión del panel). */
+  renderOverlay?: (index: number) => React.ReactNode;
+}> = ({ slots, renderSlot, renderPhoto, renderOverlay }) => (
   <div className="relative w-full h-full">
     {slots.map((slot, index) => (
       <div
@@ -89,6 +91,7 @@ export const AlbumPageSlots: React.FC<{
         style={{ left: `${slot.rect.x}%`, top: `${slot.rect.y}%`, width: `${slot.rect.w}%`, height: `${slot.rect.h}%` }}
       >
         {renderSlot ? renderSlot(slot, index) : <AlbumPageSlotContent slot={slot} renderPhoto={renderPhoto} />}
+        {renderOverlay?.(index)}
       </div>
     ))}
   </div>

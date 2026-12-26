@@ -14,6 +14,8 @@ import { AlbumFillerPage, AlbumPageFrame, AlbumPageSlots } from './AlbumPageRend
 import { getPageAspectRatio } from '../utils/pageLayouts';
 import { describeOrderShipping, orderCopies } from '../utils/orderPaymentSummary';
 import OrderFirebaseInfoPanel from './OrderFirebaseInfoPanel';
+import { useSlotReview } from '../hooks/useSlotReview';
+import { describeSlotFindings, type SlotFinding } from '../utils/slotBackground';
 
 // Importación de la imagen blanca local
 import justWhiteImg from '../../assets/justwhite.png';
@@ -47,6 +49,8 @@ interface OrderDetailsModalProps {
   onGoToEdit?: () => void;
   /** Solo el panel del dueño: muestra el panel plegado con las rutas de Firestore/Storage. */
   showFirebaseInfo?: boolean;
+  /** Solo panel: remarca los marcos que dejan ver el fondo. */
+  reviewSlots?: boolean;
 }
 
 // --- Album Viewer ---
@@ -130,7 +134,17 @@ const useLongPressPeek = () => {
   return { peekIndex, closePeek: () => setPeekIndex(null), bind };
 };
 
-const AlbumViewer: React.FC<{ order: Order }> = ({ order }) => {
+/** Remarca un marco que deja ver el fondo, sin tapar la foto ni los gestos. */
+const SlotReviewMark: React.FC<{ findings: SlotFinding[]; pageIndex: number; slotIndex: number }> = ({ findings, pageIndex, slotIndex }) => {
+  if (!findings.some(f => f.pageIndex === pageIndex && f.slotIndex === slotIndex)) return null;
+  return (
+    <div data-testid="slot-review-mark" className="absolute inset-0 z-20 pointer-events-none border-[3px] border-amber-500">
+      <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-amber-500 text-white text-xs font-black leading-none flex items-center justify-center">!</span>
+    </div>
+  );
+};
+
+const AlbumViewer: React.FC<{ order: Order; findings: SlotFinding[] }> = ({ order, findings }) => {
   const size = order.customization?.size || '';
   const { peekIndex, closePeek, bind } = useLongPressPeek();
   const pageAspect = getPageAspectRatio(size);
@@ -152,6 +166,7 @@ const AlbumViewer: React.FC<{ order: Order }> = ({ order }) => {
 
       <div className="max-w-md mx-auto">
         <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-4 text-center">Portada</p>
+        <div className="relative">
         <CoverPreview
           coverSize={mapSizeToCoverSize(order.customization?.size)}
           coverType={order.customization?.coverType || order.customization?.material || 'Papel'} 
@@ -165,6 +180,8 @@ const AlbumViewer: React.FC<{ order: Order }> = ({ order }) => {
           coverCrop={order.coverData?.crop}
           typographyColor={order.customization?.coverContent?.typographyColor || order.customization?.typographyColor || '#000000'}
         />
+        <SlotReviewMark findings={findings} pageIndex={-1} slotIndex={0} />
+        </div>
       </div>
 
       {/* Mismo emparejado que el editor: la página 1 va junto al interior de la
@@ -179,7 +196,10 @@ const AlbumViewer: React.FC<{ order: Order }> = ({ order }) => {
           <div key={pageIndex} className="space-y-4">
             <p className="text-xs font-bold text-gray-400 uppercase tracking-widest text-center">Página {pageIndex + 1}</p>
             <AlbumPageFrame size={size} {...bind(pageIndex)}>
-              <AlbumPageSlots slots={getAlbumPageSlots(order, pageIndex, size)} />
+              <AlbumPageSlots
+                slots={getAlbumPageSlots(order, pageIndex, size)}
+                renderOverlay={slot => <SlotReviewMark findings={findings} pageIndex={pageIndex} slotIndex={slot} />}
+              />
             </AlbumPageFrame>
           </div>
         ))}
@@ -210,7 +230,10 @@ const AlbumViewer: React.FC<{ order: Order }> = ({ order }) => {
             className="shadow-2xl border-0 animate-in zoom-in-90 duration-150"
             style={{ width: `min(94vw, calc(82vh * ${pageAspect}))` }}
           >
-            <AlbumPageSlots slots={getAlbumPageSlots(order, peekIndex, size)} />
+            <AlbumPageSlots
+              slots={getAlbumPageSlots(order, peekIndex, size)}
+              renderOverlay={slot => <SlotReviewMark findings={findings} pageIndex={peekIndex} slotIndex={slot} />}
+            />
           </AlbumPageFrame>
         </div>,
         document.body,
@@ -219,7 +242,7 @@ const AlbumViewer: React.FC<{ order: Order }> = ({ order }) => {
   );
 };
 
-const CalendarViewer: React.FC<{ order: Order }> = ({ order }) => {
+const CalendarViewer: React.FC<{ order: Order; findings: SlotFinding[] }> = ({ order, findings }) => {
   const c = order.customization || {};
   const type = normalizeCalendarType(c.type);
   const year = c.year || new Date().getFullYear();
@@ -251,15 +274,19 @@ const CalendarViewer: React.FC<{ order: Order }> = ({ order }) => {
                 holidays={holidays}
                 renderPhoto={(pos, slot) => {
                   const { src, crop } = getCalendarSlotPhoto(order, pos, slot, imagesPerMonth);
+                  const mark = <SlotReviewMark findings={findings} pageIndex={pos} slotIndex={slot} />;
                   if (!src) {
                     return (
+                      <>
                       <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-gray-300">
                         <ImageIcon className="w-8 h-8" />
                         <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Sin Imagen</span>
                       </div>
+                      {mark}
+                      </>
                     );
                   }
-                  return <ImageCropper src={src} position={crop || { x: 50, y: 50, zoom: 1 }} alt={`Foto para ${month.name}`} />;
+                  return <><ImageCropper src={src} position={crop || { x: 50, y: 50, zoom: 1 }} alt={`Foto para ${month.name}`} />{mark}</>;
                 }}
               />
             </div>
@@ -271,8 +298,9 @@ const CalendarViewer: React.FC<{ order: Order }> = ({ order }) => {
 };
 
 // --- Main Modal Component ---
-const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, order, hideAddressInfo = false, onGoToEdit, showFirebaseInfo = false }) => {
+const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, order, hideAddressInfo = false, onGoToEdit, showFirebaseInfo = false, reviewSlots = false }) => {
   const { t } = useLanguage();
+  const slotReview = useSlotReview(order, { enabled: isOpen && reviewSlots });
   useEffect(() => {
     if (!isOpen || !order) return;
     const allImageUrls: string[] = (order.pages || [])
@@ -434,9 +462,9 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
   }
 
   const renderPagesPreview = () => {
-    if (isAlbum) return <AlbumViewer order={order} />;
-    if (isCalendar) return <CalendarViewer order={order} />;
-    if (order.pages && Array.isArray(order.pages)) return <AlbumViewer order={order} />;
+    if (isAlbum) return <AlbumViewer order={order} findings={slotReview.findings} />;
+    if (isCalendar) return <CalendarViewer order={order} findings={slotReview.findings} />;
+    if (order.pages && Array.isArray(order.pages)) return <AlbumViewer order={order} findings={slotReview.findings} />;
 
     return (
       <div className="text-center py-10 text-gray-500">
@@ -490,6 +518,23 @@ const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ isOpen, onClose, 
                 <p className="text-sm text-amber-800 mt-0.5">
                   {t('orderView.brokenPhotosDesc', { where: describePhotoLocations(brokenPhotos, getOrderPhotoKind(order)) })}
                 </p>
+              </div>
+            </div>
+          )}
+          {(slotReview.findings.length > 0 || slotReview.unknown > 0) && (
+            <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3" data-testid="slot-review-notice">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-sm text-amber-800 space-y-0.5">
+                {slotReview.findings.length > 0 && (
+                  <>
+                    <p className="font-bold text-amber-900">Se ve el fondo en {slotReview.findings.length} {slotReview.findings.length === 1 ? 'marco' : 'marcos'}</p>
+                    {describeSlotFindings(slotReview.findings, order).map(line => <p key={line}>{line}.</p>)}
+                    <p>Están remarcados abajo. Revisa si es un error o si el cliente lo quiso así.</p>
+                  </>
+                )}
+                {slotReview.unknown > 0 && (
+                  <p>{slotReview.unknown === 1 ? '1 foto no se pudo medir' : `${slotReview.unknown} fotos no se pudieron medir`} para saber si llena su marco.</p>
+                )}
               </div>
             </div>
           )}
