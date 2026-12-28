@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation } from 'react-router';
 import { Bot, Images, LogIn, Plug, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../../hooks/useAuth';
 import { isOwnerEmail } from '../../config/admin';
+import { ADMIN_PANEL_PATH } from '../../utils/adminPanelPath';
 import OneclicPanel from './OneclicPanel';
 import AlbumOrderingLab from './AlbumOrderingLab';
 
@@ -31,7 +32,7 @@ const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
             <p className="text-xs text-gray-500">Ruta sin enlazar, solo para el dueño. Nada de lo que hagas aquí cambia pedidos ni configuración.</p>
           </div>
         </div>
-        <Link to="/owner-dashboard" className="text-sm font-semibold text-gray-600 hover:text-black">Ir al dashboard</Link>
+        <Link to={ADMIN_PANEL_PATH} className="text-sm font-semibold text-gray-600 hover:text-black">Ir al panel de administración</Link>
       </div>
     </header>
     <main className="max-w-6xl mx-auto px-6 py-8">{children}</main>

@@ -1,6 +1,7 @@
 import { useLocation } from 'react-router';
 import { useLanguage } from '../../context/LanguageContext';
 import { WHATSAPP_SUPPORT_URL } from '../../config/contact';
+import { ADMIN_PANEL_PATH } from '../../utils/adminPanelPath';
 import { WhatsAppIcon } from './WhatsAppIcon';
 
 /**
@@ -19,13 +20,14 @@ import { WhatsAppIcon } from './WhatsAppIcon';
  */
 
 /** Rutas donde el botón no aporta y además chocaría con el panel fijo del panel de administración. */
-const HIDDEN_PATHS = ['/owner-dashboard', '/lab/1clic', '/revision'];
+const HIDDEN_PATHS = [ADMIN_PANEL_PATH, '/lab/1clic', '/revision'].map((p) => p.toLowerCase());
 
 export function SupportFab() {
   const { t } = useLanguage();
   const { pathname } = useLocation();
 
-  if (HIDDEN_PATHS.includes(pathname)) return null;
+  // El router no distingue mayúsculas ni la barra final: /adminpanel/ también abre el panel.
+  if (HIDDEN_PATHS.includes(pathname.toLowerCase().replace(/\/+$/, ''))) return null;
 
   const label = t('support.whatsapp');
 

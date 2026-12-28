@@ -274,7 +274,7 @@ export const translations = {
     'creator.assistEditing': "You are editing draft #{id} for {customer}. Changes are saved to the customer's account.",
     'creator.assistEditingPaid': "You are editing paid order #{id} for {customer}. You can change photos and content, but not the number of pages.",
     'creator.pageCountLockedError': 'Not saved: this paid order has {before} pages and the change would leave {after}. The number of pages cannot change.',
-    'creator.assistBack': 'Back to dashboard',
+    'creator.assistBack': 'Back to admin panel',
     'creator.assistNotFound': 'This draft no longer exists.',
     'creator.assistWrongStatus': 'This order is in "{status}" state and can no longer be edited as a draft.',
     'creator.assistNoOwner': 'This draft has no customer attached and cannot be opened.',
