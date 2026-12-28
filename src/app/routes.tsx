@@ -1,4 +1,4 @@
-import { createBrowserRouter, Outlet } from 'react-router';
+import { createBrowserRouter, Navigate, Outlet, useLocation } from 'react-router';
 import LandingPage from './components/LandingPage';
 import Creator from './components/Creator';
 import UserDashboard from './components/UserDashboard';
@@ -16,6 +16,7 @@ import { SupportFab } from './components/support/SupportFab';
 import OneclicLabPage, { ONECLIC_LAB_PATH } from './components/oneclic/OneclicLabPage';
 import OrderReviewPage, { ORDER_REVIEW_PATH } from './components/review/OrderReviewPage';
 import LegalPage from './components/legal/LegalPage';
+import { ADMIN_PANEL_PATH, LEGACY_ADMIN_PANEL_PATH } from './utils/adminPanelPath';
 import { LEGAL_PATHS } from './components/legal/legalContent';
 
 const AuthLayout = ({ children }: { children: React.ReactNode }) => (
@@ -39,6 +40,12 @@ const RootLayout = () => (
     <SupportFab />
   </>
 );
+
+/** El enlace antiguo del panel sigue funcionando: lleva al nuevo sin perder parámetros. */
+const LegacyAdminPanelRedirect = () => {
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: ADMIN_PANEL_PATH, search, hash }} replace />;
+};
 
 export const router = createBrowserRouter([
   {
@@ -106,8 +113,12 @@ export const router = createBrowserRouter([
     element: <LegalPage kind="terms" />,
   },
   {
-    path: '/owner-dashboard',
+    path: ADMIN_PANEL_PATH,
     element: <OwnerDashboard />,
+  },
+  {
+    path: LEGACY_ADMIN_PANEL_PATH,
+    element: <LegacyAdminPanelRedirect />,
   },
   {
     // Huérfana a propósito: no la enlaza nada. Panel de la conexión con 1clic.ai

@@ -1,4 +1,5 @@
 import emailjs from '@emailjs/browser';
+import { ADMIN_PANEL_PATH } from '../app/utils/adminPanelPath';
 
 const SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID as string;
 const PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY as string;
@@ -53,7 +54,7 @@ export async function sendOrderConfirmationToCustomer(order: any): Promise<void>
 }
 
 export async function sendNewOrderNotificationToOwner(order: any): Promise<void> {
-  const ownerDashboardUrl = `${window.location.origin}/owner-dashboard`;
+  const adminPanelUrl = `${window.location.origin}${ADMIN_PANEL_PATH}`;
 
   const params = {
     to_email: OWNER_EMAIL,
@@ -63,7 +64,7 @@ export async function sendNewOrderNotificationToOwner(order: any): Promise<void>
     product_name: order.product?.name || 'Producto personalizado',
     order_total: formatCOP(order.total || 0),
     order_date: formatDate(order.createdAt || new Date().toISOString()),
-    dashboard_url: ownerDashboardUrl,
+    dashboard_url: adminPanelUrl,
   };
 
   await emailjs.send(SERVICE_ID, OWNER_TEMPLATE_ID, params, PUBLIC_KEY);

@@ -25,6 +25,7 @@ import { detectProductType, buildDesignDataFromOrder, restoreAlbumCover } from '
 import { saveEditSession, loadEditSession, clearEditSession, reviveEditSession, decideResume, assistSessionUid, canResumeAssist, autosaveDelay, markEditing, unmarkEditing, wasReloadedWhileEditing, type EditSession } from '../utils/editSession';
 import ResumeEditingBanner from './ResumeEditingBanner';
 import LeaveEditorPrompt from './LeaveEditorPrompt';
+import { ADMIN_PANEL_PATH } from '../utils/adminPanelPath';
 import { useFileDrop } from '../hooks/useFileDrop';
 import { createSaveQueue, withTimeout, isDefinitelyOffline, SaveTimeoutError, SaveCancelledError, type SaveTaskContext, type EnqueueOptions } from '../utils/saveQueue';
 
@@ -596,7 +597,7 @@ export default function Creator() {
         setBrokenPhotosWarning({ ...audit, context: 'admin' });
         return;
       }
-      navigate('/owner-dashboard');
+      navigate(ADMIN_PANEL_PATH);
     };
 
     try {
@@ -1247,7 +1248,7 @@ export default function Creator() {
         markServerSaved(version, result.uploadedUrlMap);
         setDraftSaveSuccess(true);
         setTimeout(() => setDraftSaveSuccess(false), 2500);
-        if (opts?.returnToDashboard && audit.refs.length === 0) navigate('/owner-dashboard');
+        if (opts?.returnToDashboard && audit.refs.length === 0) navigate(ADMIN_PANEL_PATH);
       }, { onStart: () => setWaitingPreviousSave(false) });
     };
 
@@ -1487,7 +1488,7 @@ export default function Creator() {
     } else if (currentStep === 'customization') {
       if (adminEdit) {
         // Elegir otro producto no tiene sentido sobre el borrador de un cliente.
-        navigate('/owner-dashboard');
+        navigate(ADMIN_PANEL_PATH);
         return;
       }
       setCurrentStep('product');
@@ -1725,7 +1726,7 @@ export default function Creator() {
               })}
             </span>
             <button
-              onClick={() => navigate('/owner-dashboard')}
+              onClick={() => navigate(ADMIN_PANEL_PATH)}
               className="ml-auto font-semibold underline underline-offset-2 hover:text-amber-700"
             >
               {t('creator.assistBack')}
@@ -1742,7 +1743,7 @@ export default function Creator() {
               <p className="font-bold">{t('creator.assistMode')}</p>
               <p className="text-sm mt-0.5">{adminEditError}</p>
               <button
-                onClick={() => navigate('/owner-dashboard')}
+                onClick={() => navigate(ADMIN_PANEL_PATH)}
                 className="mt-3 px-4 py-2 bg-red-600 text-white text-sm font-semibold rounded-xl hover:bg-red-700 transition-colors"
               >
                 {t('creator.assistBack')}
@@ -2018,7 +2019,7 @@ export default function Creator() {
               </button>
               {brokenPhotosWarning.context === 'admin' && (
                 <button
-                  onClick={() => { setBrokenPhotosWarning(null); navigate('/owner-dashboard'); }}
+                  onClick={() => { setBrokenPhotosWarning(null); navigate(ADMIN_PANEL_PATH); }}
                   className="flex-1 border-2 border-gray-200 text-gray-700 font-semibold py-3 rounded-xl hover:bg-gray-50 transition-colors"
                 >
                   Volver al panel
