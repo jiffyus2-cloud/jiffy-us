@@ -99,6 +99,9 @@ import PreviewImageCropper from './PreviewImageCropper';
 import CropModal from './CropModal';
 import PageCropWorkspace, { type PageEditMode } from './PageCropWorkspace';
 import PhotoThumb from './PhotoThumb';
+import PhotoDrawer, { useDrawerPlacement } from './PhotoDrawer';
+import OrganizeModePicker, { type OrganizeMode } from './OrganizeModePicker';
+import { createBlankAlbum, drawerSignature, photosDropped, placeFromDrawer, returnToDrawer, type DrawerResult } from '../utils/photoDrawer';
 import { useFileDrop } from '../hooks/useFileDrop';
 import { Switch } from './ui/switch';
 import { PageRangeSlider } from './ui/page-range-slider';
@@ -174,6 +177,9 @@ interface PhotoOrganizerProps {
   customization: CustomizationOptions;
   photos: string[][];
   onPhotosChange: (photos: string[][]) => void;
+  /** Lienzo en blanco: fotos cargadas y sin colocar. `null` = álbum de reparto automático. */
+  photoDrawer?: string[] | null;
+  onPhotoDrawerChange?: (drawer: string[] | null) => void;
   photoCrops: Record<string, { x: number; y: number; zoom: number }>;
   onPhotoCropsChange: (crops: Record<string, { x: number; y: number; zoom: number }>) => void;
   textBoxSlots: Record<number, Record<number, any>>;
@@ -341,7 +347,7 @@ const AlbumEditorPhotoSlot: React.FC<{
 };
 
 export default function PhotoOrganizer({
-  album, customization = {} as CustomizationOptions, photos = [], onPhotosChange, photoCrops = {},
+  album, customization = {} as CustomizationOptions, photos = [], onPhotosChange, photoDrawer = null, onPhotoDrawerChange, photoCrops = {},
   onPhotoCropsChange, textBoxSlots = {}, onTextBoxSlotsChange, pageLayouts = {},
   onPageLayoutsChange, pageLayoutVariants = {}, onPageLayoutVariantsChange, onComplete, pagesLocked = false,
   initialFileSignatures, isSaving = false, failedUploadUrls, uploadedUrlMap,
@@ -358,6 +364,29 @@ export default function PhotoOrganizer({
   // La página extra cuesta lo mismo en tela y en papel; solo depende del tamaño.
   const extraPagePrice = getAlbumPrice(storeConfig.prices, sizeStr, false).extraPage;
   
+  // ── Lienzo en blanco ────────────────────────────────────────────────────────
+  /** Cómo quiere armar el álbum, antes de crearlo. Ya creado, manda `photoDrawer`. */
+  const [organizeMode, setOrganizeMode] = useState<OrganizeMode>('auto');
+  const isManualAlbum = photoDrawer !== null;
+  const drawerPhotos = photoDrawer ?? [];
+  const drawerRef = useRef(drawerPhotos);
+  drawerRef.current = drawerPhotos;
+  const setDrawer = (next: string[]) => {
+    drawerRef.current = next;
+    onPhotoDrawerChange?.(next);
+  };
+  const drawerPlacement = useDrawerPlacement();
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  /** Marco vacío que se tocó: la próxima foto elegida en el cajón va ahí. */
+  const [drawerTargetSlot, setDrawerTargetSlot] = useState<number | null>(null);
+  /** Marco bajo la foto que se arrastra desde el cajón. */
+  const [drawerHoverSlot, setDrawerHoverSlot] = useState<number | null>(null);
+  const drawerInputRef = useRef<HTMLInputElement>(null);
+  /** Posición del cajón entre página y página: con cientos de fotos no hay que volver a buscar. */
+  const drawerScrollRef = useRef({ top: 0, left: 0, showAll: false });
+  /** Aviso al terminar con fotos todavía en el cajón. */
+  const [leftoverConfirm, setLeftoverConfirm] = useState(false);
+
   const [step, setStep] = useState<Step>(safePhotos.length > 0 ? 'editor' : 'upload');
   const [uploadedPhotos, setUploadedPhotos] = useState<string[]>([]);
   // `order` es la posición con la que el selector entregó el archivo: el orden en
@@ -408,6 +437,7 @@ export default function PhotoOrganizer({
   const [deleteSlotConfirm, setDeleteSlotConfirm] = useState<
     | { kind: 'photo'; pageIndex: number; photoIndex: number; url: string }
     | { kind: 'text'; pageIndex: number; photoIndex: number; text: string }
+    | { kind: 'drawer'; drawerIndex: number; url: string }
     | null
   >(null);
 
@@ -452,7 +482,7 @@ export default function PhotoOrganizer({
   // «Ajustes de la página»: fotos marcadas para enviarlas juntas a otra página.
   // null = modo normal (arrastrar una foto). Se reinicia al cambiar de página.
   const [photoMultiSelect, setPhotoMultiSelect] = useState<number[] | null>(null);
-  useEffect(() => { setPhotoMultiSelect(null); }, [advancedSettingsModal]);
+  useEffect(() => { setPhotoMultiSelect(null); setDrawerTargetSlot(null); }, [advancedSettingsModal]);
 
   const [showPickerWarning, setShowPickerWarning] = useState(false);
   const [pickerWarningAccepted, setPickerWarningAccepted] = useState(false);
@@ -499,8 +529,8 @@ export default function PhotoOrganizer({
     });
   };
 
-  const dragStateRef = useRef<{ pageIndex: number; fromIndex: number; toIndex: number | null; overTrash: boolean } | null>(null);
-  const [dragVisual, setDragVisual] = useState<{ pageIndex: number; fromIndex: number; toIndex: number | null; overTrash: boolean } | null>(null);
+  const dragStateRef = useRef<{ pageIndex: number; fromIndex: number; toIndex: number | null; overTrash: boolean; overDrawer?: boolean } | null>(null);
+  const [dragVisual, setDragVisual] = useState<{ pageIndex: number; fromIndex: number; toIndex: number | null; overTrash: boolean; overDrawer?: boolean } | null>(null);
   // targetPage: segundo paso, elegir con qué foto de esa página intercambiar.
   // photoIndexes: envío de varias fotos a la vez (sin paso de intercambio).
   const [sendPhotoPicker, setSendPhotoPicker] = useState<{ pageIndex: number; photoIndex: number; targetPage?: number; photoIndexes?: number[] } | null>(null);
@@ -555,6 +585,12 @@ export default function PhotoOrganizer({
   const [skippedFiles, setSkippedFiles] = useState<string[]>([]);
   /** Avisos devueltos por las operaciones de albumStateUtils (antes eran alert() bloqueantes). */
   const [albumWarning, setAlbumWarning] = useState<string | null>(null);
+
+  /** Avisos del cajón: salen a menudo y tapan los controles, así que se cierran solos. */
+  const notifyDrawer = (text: string) => {
+    setAlbumWarning(text);
+    window.setTimeout(() => setAlbumWarning(cur => (cur === text ? null : cur)), 6000);
+  };
   // Aviso del paso 'pages' cuando la combinación de fotos y páginas no tiene
   // reparto exacto (regla 1 de pageDistribution).
   const [setupError, setSetupError] = useState<string | null>(null);
@@ -1022,6 +1058,7 @@ export default function PhotoOrganizer({
     // (fileSignatures no se rellena hasta handleFinalizeSetup).
     const existingKeys = new Set([
       ...fileSignatures.flat().filter(Boolean),
+      ...drawerRef.current.map(drawerSignature).filter(Boolean),
       ...sessionKeysRef.current,
     ]);
 
@@ -1317,6 +1354,90 @@ export default function PhotoOrganizer({
     );
   };
 
+  // ── CAJÓN (LIENZO EN BLANCO) ────────────────────────────────────────────────
+  // Toda foto nueva entra al cajón y solo sale de él cuando el cliente la pone en
+  // una página. Las reglas viven en utils/photoDrawer; aquí se aplican.
+  const applyDrawerResult = ({ state, drawer }: DrawerResult) => {
+    applyAlbumState(state);
+    setDrawer(drawer);
+  };
+
+  /** Aplica un cambio que puede quitar fotos del álbum: en modo manual vuelven al cajón. */
+  const applyKeepingPhotos = (next: AlbumState): number => {
+    const dropped = isManualAlbum ? photosDropped(currentAlbumState(), next) : [];
+    applyAlbumState(next);
+    if (dropped.length > 0) setDrawer([...dropped, ...drawerRef.current]);
+    return dropped.length;
+  };
+
+  const addFilesToDrawer = async (filesArray: File[]) => {
+    const accepted = await ingestEditorFiles(filesArray);
+    if (accepted.length === 0) return;
+    setDrawer([...drawerRef.current, ...toDistributable(accepted).map(item => item.photo)]);
+    setDrawerOpen(true);
+    notifyDrawer(t('organizer.drawerAdded', { photos: accepted.length }));
+  };
+
+  const openAddToDrawer = () => photoSource.choose({
+    device: () => drawerInputRef.current?.click(),
+    onFiles: addFilesToDrawer,
+  });
+
+  const handleDrawerFileSelection = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const filesArray = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (filesArray.length > 0) await addFilesToDrawer(filesArray);
+  };
+
+  /** «Añadir foto» en un marco vacío: se elige del cajón, no del dispositivo. */
+  const pickSlotFromDrawer = (_pageIndex: number, photoIndex: number) => {
+    setDrawerTargetSlot(photoIndex);
+    setDrawerOpen(true);
+    if (drawerRef.current.length === 0) openAddToDrawer();
+  };
+
+  const placeDrawerPhoto = (drawerIndex: number, pageIndex: number, slotIndex: number) => {
+    const result = placeFromDrawer(currentAlbumState(), drawerRef.current, drawerIndex, pageIndex, slotIndex);
+    setDrawerTargetSlot(null);
+    if (!result) {
+      notifyDrawer(t('organizer.drawerSlotHasText'));
+      return;
+    }
+    applyDrawerResult(result);
+  };
+
+  /** Tocar una foto del cajón: al marco que se había tocado o, si no, al primero vacío. */
+  const pickDrawerPhoto = (drawerIndex: number, pageIndex: number) => {
+    const page = currentAlbumState()[pageIndex];
+    const slot = drawerTargetSlot ?? (page ? emptySlotIndexes(page, albumConfig)[0] : undefined);
+    if (slot === undefined) {
+      notifyDrawer(t('organizer.drawerPageFull'));
+      return;
+    }
+    placeDrawerPhoto(drawerIndex, pageIndex, slot);
+  };
+
+  const sendPhotoToDrawer = (pageIndex: number, photoIndex: number) => {
+    const result = returnToDrawer(currentAlbumState(), drawerRef.current, pageIndex, photoIndex);
+    if (result) applyDrawerResult(result);
+  };
+
+  /** Quita una foto del cajón para siempre; se puede volver a cargar sin que salga como repetida. */
+  const executeRemoveFromDrawer = (drawerIndex: number) => {
+    const url = drawerRef.current[drawerIndex];
+    setDrawer(drawerRef.current.filter((_, i) => i !== drawerIndex));
+    if (url) {
+      sessionKeysRef.current.delete(drawerSignature(url));
+      setBrokenPhotoUrls(prev => {
+        if (!prev.has(url)) return prev;
+        const next = new Set(prev);
+        next.delete(url);
+        return next;
+      });
+    }
+    setDeleteSlotConfirm(null);
+  };
+
   // Foto suelta en un hueco concreto de una página.
   const pickSlotPhoto = (pageIndex: number, photoIndex: number, device: () => void) => photoSource.choose({
     device,
@@ -1340,6 +1461,7 @@ export default function PhotoOrganizer({
     const key = getFileKey(file);
     const existingKeys = new Set([
       ...fileSignatures.flat().filter(Boolean),
+      ...drawerRef.current.map(drawerSignature).filter(Boolean),
       ...sessionKeysRef.current,
     ]);
 
@@ -1445,9 +1567,23 @@ export default function PhotoOrganizer({
    * fotos, la recomendación anterior ya no vale.
    */
   const goToPagesStep = () => {
-    setNumPages(pageRecommendation?.pages ?? getMinPhotoPages(uploadedPhotos.length));
+    // En el lienzo en blanco las páginas no dependen de las fotos: se parte del mínimo.
+    setNumPages(organizeMode === 'manual' ? 40 : pageRecommendation?.pages ?? getMinPhotoPages(uploadedPhotos.length));
     setSetupError(null);
     setStep('pages');
+  };
+
+  /** Lienzo en blanco: páginas vacías y todas las fotos al cajón, en el orden elegido. */
+  const createManualAlbum = (pages: number) => {
+    const ordered = sortPhotosBySelection(
+      pendingFilesData.map(f => ({ url: f.url, name: f.metadata?.name ?? '', order: f.order }))
+    );
+    applyDrawerResult({ state: createBlankAlbum(pages), drawer: ordered.map(f => f.url) });
+    pendingFileKeysRef.current.clear();
+    setNumPages(pages);
+    setDrawerOpen(true);
+    setStep('editor');
+    window.scrollTo({ top: 0 });
   };
 
   /**
@@ -1606,7 +1742,7 @@ export default function PhotoOrganizer({
     const indices = companionIndex !== null ? [index, companionIndex] : [index];
     const result = albumDeletePages(currentAlbumState(), indices, { allowPhotoDeletion: true });
 
-    applyAlbumState(result.state);
+    applyKeepingPhotos(result.state);
     setNumPages(result.state.length);
     setEditingPageIndex(null);
     setAdvancedSettingsModal(null);
@@ -1683,6 +1819,11 @@ export default function PhotoOrganizer({
   };
 
   const executeRemovePhotoFromPage = (pageIndex: number, photoIndex: number) => {
+    if (isManualAlbum) {
+      sendPhotoToDrawer(pageIndex, photoIndex);
+      setDeleteSlotConfirm(null);
+      return;
+    }
     const newPhotos = [...photos];
     const pagePhotos = [...newPhotos[pageIndex]];
     pagePhotos[photoIndex] = '';
@@ -1834,6 +1975,17 @@ export default function PhotoOrganizer({
 
     const onMove = (ev: PointerEvent) => {
       const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      // Cajón del lienzo en blanco: soltar ahí una foto la devuelve.
+      const overDrawer = !!photos[pageIndex]?.[photoIndex] && !!el?.closest('[data-drawer-zone]');
+      if (dragStateRef.current && !!dragStateRef.current.overDrawer !== overDrawer) {
+        dragStateRef.current.overDrawer = overDrawer;
+        setDragVisual(prev => prev ? { ...prev, overDrawer } : null);
+      }
+      if (overDrawer) {
+        if (dragStateRef.current) { dragStateRef.current.toIndex = null; dragStateRef.current.overTrash = false; }
+        setDragVisual(prev => prev && (prev.toIndex !== null || prev.overTrash) ? { ...prev, toIndex: null, overTrash: false } : prev);
+        return;
+      }
       // Caneca del editor de página (modo Diseño): soltar ahí borra la foto.
       const trashZone = el?.closest('[data-trash-zone]');
       if (trashZone) {
@@ -1863,7 +2015,9 @@ export default function PhotoOrganizer({
       // (this is what caused the freeze reported after the previous attempt).
       try {
         const state = dragStateRef.current;
-        if (state?.overTrash) {
+        if (state?.overDrawer) {
+          sendPhotoToDrawer(state.pageIndex, state.fromIndex);
+        } else if (state?.overTrash) {
           // Pide confirmación con el modal de siempre antes de borrar (foto o texto).
           if (photos[state.pageIndex]?.[state.fromIndex]) handleRemovePhotoFromPage(state.pageIndex, state.fromIndex);
           else if (textBoxSlots[state.pageIndex]?.[state.fromIndex]) handleRemoveTextBox(state.pageIndex, state.fromIndex);
@@ -2048,6 +2202,7 @@ export default function PhotoOrganizer({
     });
 
     let state = currentAlbumState();
+    let drawer = drawerRef.current;
     const stillBroken: string[] = [];
     const recoveredPairs: [string, string][] = [];
 
@@ -2060,6 +2215,7 @@ export default function PhotoOrganizer({
         const remote = uploadedUrlMap?.[url];
         if (remote && remote !== url) {
           state = replacePhotoUrl(state, url, remote);
+          drawer = drawer.map(u => (u === url ? remote : u));
           recoveredPairs.push([url, remote]);
         } else {
           stillBroken.push(url);
@@ -2076,11 +2232,13 @@ export default function PhotoOrganizer({
         continue;
       }
       state = replacePhotoUrl(state, url, newUrl);
+      drawer = drawer.map(u => (u === url ? newUrl : u));
       recoveredPairs.push([url, newUrl]);
     }
 
     if (recoveredPairs.length > 0) {
       applyAlbumState(state);
+      if (isManualAlbum) setDrawer(drawer);
       // La info de baja resolución va indexada por URL: se traslada a la nueva.
       setLowResInfo(prev => {
         const moved: Record<string, {width: number, height: number}> = {};
@@ -2138,7 +2296,10 @@ export default function PhotoOrganizer({
   };
 
   const applyDeleteOverflow = (pageIndex: number, newVariant: number) => {
-    applyOpResult(albumDeleteOverflow(compactedStateFor(pageIndex), pageIndex, newVariant));
+    const result = albumDeleteOverflow(compactedStateFor(pageIndex), pageIndex, newVariant);
+    if (!isManualAlbum) { applyOpResult(result); return; }
+    const returned = applyKeepingPhotos(result.state);
+    if (returned > 0) notifyDrawer(t('organizer.drawerReturned', { photos: returned }));
   };
 
   const applyMoveToSpecificPage = (pageIndex: number, newVariant: number, targetPage: number) => {
@@ -2211,6 +2372,18 @@ export default function PhotoOrganizer({
     // el número de slots OCUPADOS, no la longitud cruda del array.
     const occupied = occupiedSlotCount(currentAlbumState()[pageIndex]);
 
+    // Lienzo en blanco: cambiar el diseño nunca trae ni empuja fotos de otras
+    // páginas. Lo que no quepa vuelve al cajón.
+    if (isManualAlbum) {
+      const page = currentAlbumState()[pageIndex];
+      const span = Math.max(page.photos.length, ...Object.keys(page.texts).map(i => Number(i) + 1));
+      if (opt >= span) { applyIncreaseVariantOnly(pageIndex, opt); return; }
+      if (opt >= occupied) { applyCompactAndSetVariant(pageIndex, opt); return; }
+      const compacted = compactedStateFor(pageIndex)[pageIndex];
+      // Un texto no tiene cajón al que volver: con textos de por medio, que decida el cliente.
+      if (!Object.keys(compacted.texts).some(i => Number(i) >= opt)) { applyDeleteOverflow(pageIndex, opt); return; }
+    }
+
     if (opt > currentLen) {
         let totalAhead = 0;
         for(let i = pageIndex + 1; i < photos.length; i++) totalAhead += photos[i].length;
@@ -2242,8 +2415,18 @@ export default function PhotoOrganizer({
   // ==========================================================================
   // LÓGICA DE DETECCIÓN Y ELIMINACIÓN DE PÁGINAS VACÍAS
   // ==========================================================================
-  const handleComplete = () => {
+  const handleComplete = (opts?: { ignoreDrawer?: boolean }) => {
     if (isSaving) return;
+    if (isManualAlbum) {
+      if (!safePhotos.flat().some(p => p && p.trim() !== '')) {
+        notifyDrawer(t('organizer.drawerNothingPlaced'));
+        return;
+      }
+      if (drawerPhotos.length > 0 && !opts?.ignoreDrawer) {
+        setLeftoverConfirm(true);
+        return;
+      }
+    }
     const emptyPageIndices = safePhotos.reduce((acc, pagePhotos, index) => {
       // Verificamos si al menos una foto existe y no es un string vacío
       const hasPhotos = pagePhotos.some(p => p && p.trim() !== '');
@@ -2339,7 +2522,7 @@ export default function PhotoOrganizer({
       return;
     }
 
-    applyAlbumState(result.state);
+    applyKeepingPhotos(result.state);
     setNumPages(result.state.length);
     setEmptyPagesModalData(null);
   };
@@ -2432,10 +2615,33 @@ export default function PhotoOrganizer({
       albumConfig
     ).length;
 
+    const drawerPanel = isManualAlbum ? (
+      <PhotoDrawer
+        key={drawerPlacement}
+        photos={drawerPhotos}
+        pageIndex={pageIndex}
+        open={drawerOpen}
+        onToggle={() => setDrawerOpen(v => !v)}
+        placement={drawerPlacement}
+        awaitingSlot={drawerTargetSlot !== null}
+        isDropTarget={!!dragVisual?.overDrawer}
+        brokenUrls={brokenPhotoUrls}
+        onHoverSlot={setDrawerHoverSlot}
+        onDropOnSlot={(drawerIndex, slotIndex) => placeDrawerPhoto(drawerIndex, pageIndex, slotIndex)}
+        onPick={drawerIndex => pickDrawerPhoto(drawerIndex, pageIndex)}
+        onRemove={drawerIndex => setDeleteSlotConfirm({ kind: 'drawer', drawerIndex, url: drawerPhotos[drawerIndex] })}
+        onAdd={openAddToDrawer}
+        addDisabled={!!editorBatchProgress}
+        scrollMemory={drawerScrollRef}
+        onPhotoError={handlePhotoError}
+      />
+    ) : null;
+    const drawerAtSide = isManualAlbum && drawerPlacement === 'side';
+
     return (
       <>
       <div className="fixed inset-0 overflow-y-auto overscroll-contain max-sm:pb-24 z-[110] bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 animate-in fade-in duration-200">
-        <div data-crop-fit-root className="my-auto bg-white rounded-3xl shadow-2xl max-w-4xl w-full max-h-[min(97vh,100%)] overflow-y-auto flex flex-col animate-in zoom-in-95 duration-200">
+        <div data-crop-fit-root className={`my-auto bg-white rounded-3xl shadow-2xl ${drawerAtSide ? 'max-w-6xl' : 'max-w-4xl'} w-full max-h-[min(97vh,100%)] overflow-y-auto flex flex-col animate-in zoom-in-95 duration-200`}>
           {/* Cabecera: página actual y paso a la anterior / siguiente sin cerrar */}
           <div className="sticky top-0 z-40 bg-white/95 backdrop-blur flex items-center justify-between gap-2 px-3 sm:px-6 py-2.5 sm:py-3 border-b border-gray-100">
             <div className="flex items-center gap-1 sm:gap-2 min-w-0">
@@ -2470,7 +2676,7 @@ export default function PhotoOrganizer({
             </button>
           </div>
 
-          <div className="flex flex-col gap-3 sm:gap-5 p-3 sm:p-5">
+          <div className={`flex ${drawerAtSide ? 'flex-row' : 'flex-col'} gap-3 sm:gap-5 p-3 sm:p-5`}>
             {/* ÁREA DE EDICIÓN: la página grande, todas las fotos se encuadran a la vez */}
             <div className="flex-1 min-w-0 flex flex-col items-center">
               <PageCropWorkspace
@@ -2483,7 +2689,7 @@ export default function PhotoOrganizer({
                 mode={pageHasPhotos ? pageEditMode : 'arrange'}
                 onReorderDragStart={(idx, e) => handleDragStart(pageIndex, idx, e)}
                 dragFromIndex={dragVisual?.pageIndex === pageIndex ? dragVisual.fromIndex : null}
-                dragToIndex={dragVisual?.pageIndex === pageIndex ? dragVisual.toIndex : null}
+                dragToIndex={dragVisual?.pageIndex === pageIndex ? dragVisual.toIndex : drawerHoverSlot}
                 dragOverTrash={dragVisual?.pageIndex === pageIndex && dragVisual.overTrash}
                 onPhotoError={handlePhotoError}
                 onPhotoRetry={(url, idx) => handlePhotoRetry(url, pageIndex, idx)}
@@ -2495,12 +2701,13 @@ export default function PhotoOrganizer({
                     photoCount={currentVariant}
                     editingPageIndex={pageIndex}
                     isDragging={dragVisual?.pageIndex === pageIndex && dragVisual?.fromIndex === photoIndex}
-                    isDragTarget={dragVisual?.pageIndex === pageIndex && dragVisual?.toIndex === photoIndex && dragVisual?.fromIndex !== photoIndex}
+                    isDragTarget={(dragVisual?.pageIndex === pageIndex && dragVisual?.toIndex === photoIndex && dragVisual?.fromIndex !== photoIndex)
+                      || (!slot.text && (drawerHoverSlot === photoIndex || (drawerHoverSlot === null && drawerTargetSlot === photoIndex)))}
                     onDragStart={handleDragStart}
                     handleRemovePhotoFromPage={handleRemovePhotoFromPage}
                     setEditingTextSlot={setEditingTextSlot}
                     handleRemoveTextBox={handleRemoveTextBox}
-                    handleAddPhotoToPage={handleSpecificFileSelection} onPickPhoto={pickSlotPhoto}
+                    handleAddPhotoToPage={handleSpecificFileSelection} onPickPhoto={isManualAlbum ? pickSlotFromDrawer : pickSlotPhoto}
                     handleAddTextBox={handleAddTextBox}
                     onOpenCropModal={(pIdx, idx, aspect) => setCropModalData({ pageIndex: pIdx, photoIndex: idx, aspectRatio: aspect })}
                     onPhotoError={handlePhotoError}
@@ -2594,9 +2801,9 @@ export default function PhotoOrganizer({
                       {/* Acciones: rellenar los huecos vacíos de una vez (un diseño de
                           6 con 3 vacíos pide 3 fotos juntas, en vez de hueco por
                           hueco) y enviar fotos a otra página (marcando 1 o varias). */}
-                      {(emptySlotCount > 0 || (pageHasPhotos && safePhotos.length > 1)) && (
+                      {((emptySlotCount > 0 && !isManualAlbum) || (pageHasPhotos && safePhotos.length > 1)) && (
                         <div className="flex flex-wrap items-center gap-2">
-                          {emptySlotCount > 0 && (
+                          {emptySlotCount > 0 && !isManualAlbum && (
                             <button
                               type="button"
                               onClick={() => openFillEmptySlots(pageIndex)}
@@ -2740,10 +2947,18 @@ export default function PhotoOrganizer({
               )}
             </div>
 
+            {/* Absoluto dentro de su columna: así el alto lo pone la página, no
+                las fotos del cajón (PageCropWorkspace mide esta ventana). */}
+            {drawerAtSide && (
+              <div className={`relative shrink-0 ${drawerOpen ? 'w-80' : 'w-12'}`}>
+                <div className="absolute inset-0">{drawerPanel}</div>
+              </div>
+            )}
           </div>
 
           {/* Pie: siempre a mano */}
-          <div className="sticky bottom-0 z-40 bg-white/95 backdrop-blur border-t border-gray-100 px-3 sm:px-6 py-3 flex justify-end">
+          <div className="sticky bottom-0 z-40 bg-white/95 backdrop-blur border-t border-gray-100 px-3 sm:px-6 py-3 flex flex-col items-stretch sm:items-end gap-2">
+            {!drawerAtSide && drawerPanel && <div className="w-full min-w-0">{drawerPanel}</div>}
             <button onClick={() => { setAdvancedSettingsModal(null); setEditingPageIndex(null); }} className="px-8 py-2.5 sm:py-3 bg-black text-white rounded-lg font-bold hover:bg-gray-800 transition-colors w-full sm:w-auto shadow-md text-sm">Guardar y Cerrar</button>
           </div>
         </div>
@@ -2911,6 +3126,9 @@ export default function PhotoOrganizer({
   useFileDrop(step === 'upload' && !isValidating && !conversionProgress && !photoSource.busy ? ingestInitialFiles : null);
 
   if (step === 'upload') {
+    // El reparto automático necesita al menos una foto por página; en el lienzo en
+    // blanco se puede empezar con pocas y cargar más al cajón después.
+    const minUpload = organizeMode === 'manual' ? 1 : 40;
     return (
       <div className="w-full max-w-4xl mx-auto px-4 pt-4 pb-12">
         {photoSource.ui}
@@ -3122,6 +3340,8 @@ export default function PhotoOrganizer({
           </div>
         )}
 
+        <OrganizeModePicker value={organizeMode} onChange={setOrganizeMode} />
+
         <div className="bg-white border-2 border-gray-300 rounded-lg p-12">
           {isValidating ? (
             <div className="w-full py-16 flex flex-col items-center justify-center gap-4">
@@ -3182,8 +3402,10 @@ export default function PhotoOrganizer({
                 <button onClick={clearSelection} className="text-red-500 hover:text-red-700 font-medium">{t('organizer.clearAll')}</button>
               </div>
             )}
-            <button disabled={uploadedPhotos.length < 40 || isValidating || !!conversionProgress} onClick={goToPagesStep} className={`w-full py-4 rounded-lg text-lg font-medium transition-all shadow-md ${uploadedPhotos.length >= 40 && !isValidating && !conversionProgress ? 'bg-black text-white hover:bg-gray-800' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}>
-              {uploadedPhotos.length < 40 ? `${t('organizer.minPhotosWarning', { count: uploadedPhotos.length })}` : t('organizer.continueToPages')}
+            <button disabled={uploadedPhotos.length < minUpload || isValidating || !!conversionProgress} onClick={goToPagesStep} className={`w-full py-4 rounded-lg text-lg font-medium transition-all shadow-md ${uploadedPhotos.length >= minUpload && !isValidating && !conversionProgress ? 'bg-black text-white hover:bg-gray-800' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}>
+              {uploadedPhotos.length >= minUpload
+                ? t('organizer.continueToPages')
+                : organizeMode === 'manual' ? t('organizer.manualMinPhotos') : t('organizer.minPhotosWarning', { count: uploadedPhotos.length })}
             </button>
           </div>
         </div>
@@ -3208,8 +3430,10 @@ export default function PhotoOrganizer({
     // Rango de la barra: lo que dan de sí las fotos subidas por ambos lados.
     // Suelo: las páginas mínimas en que caben (40, o más si hay muchas fotos).
     // Techo: una foto por página.
-    const minPhotoP = getMinPhotoPages(uploadedPhotos.length);
-    const maxPhotoP = getMaxPhotoPages(uploadedPhotos.length);
+    // Lienzo en blanco: las páginas no dependen de las fotos, vale todo el rango.
+    const isManualSetup = organizeMode === 'manual';
+    const minPhotoP = isManualSetup ? 40 : getMinPhotoPages(uploadedPhotos.length);
+    const maxPhotoP = isManualSetup ? ALBUM_MAX_PAGES : getMaxPhotoPages(uploadedPhotos.length);
     // El número de páginas siempre es par y está entre minPhotoP y maxPhotoP.
     const clampPages = (v: number) => {
       let val = Math.min(Math.max(Number.isFinite(v) ? v : minPhotoP, minPhotoP), maxPhotoP);
@@ -3224,7 +3448,7 @@ export default function PhotoOrganizer({
     // tiene. Se comprueba en cada render para que el aviso siga al usuario
     // mientras mueve la barra, en vez de saltarle al pulsar "Crear Álbum".
     const feasibility = feasibilityFor(uploadedPhotos.length, currentPages);
-    const canBuild = feasibility.result.feasible;
+    const canBuild = isManualSetup || feasibility.result.feasible;
     // `setupError` solo se rellena si el reparto falla habiendo pasado la
     // comprobación — no debería ocurrir, pero se pinta en vez de tragárselo.
     const blockingMessage = canBuild
@@ -3238,12 +3462,12 @@ export default function PhotoOrganizer({
     };
 
     // Recomendación del sistema y reparto de lo que hay elegido ahora mismo.
-    const rec = pageRecommendation;
+    const rec = isManualSetup ? null : pageRecommendation;
     const recIsSelected = rec !== null && currentPages === rec.pages;
     const applyRecommendation = () => {
       if (rec) setNumPages(rec.pages);
     };
-    const currentPlan = canBuild ? planForPages(currentPages) : null;
+    const currentPlan = canBuild && !isManualSetup ? planForPages(currentPages) : null;
     const recDescription = rec && nonCorePagesOf(rec.plan.counts) === 0 && rec.plan.repeatedPairs === 0
       ? t('organizer.recommendDesc')
       : t('organizer.recommendDescFallback');
@@ -3255,7 +3479,7 @@ export default function PhotoOrganizer({
         {renderDuplicateModal()}
 
         {!isPreparingAlbum && (
-          <div className="text-center mb-8"><h2 className="text-3xl mb-2">{t('organizer.howManyPages')}</h2><p className="text-gray-600">{t('organizer.distributeDesc')}</p></div>
+          <div className="text-center mb-8"><h2 className="text-3xl mb-2">{t('organizer.howManyPages')}</h2><p className="text-gray-600">{isManualSetup ? t('organizer.manualPagesDesc', { photos: uploadedPhotos.length }) : t('organizer.distributeDesc')}</p></div>
         )}
         {isPreparingAlbum ? (
           <div className="bg-white border-2 border-gray-200 rounded-xl p-12">
@@ -3388,7 +3612,7 @@ export default function PhotoOrganizer({
             <div className="flex gap-4">
               <button onClick={() => setStep('upload')} className="flex-1 py-4 border-2 border-gray-300 rounded-lg hover:border-black transition-all text-lg">{t('step.back')}</button>
               <button
-                onClick={orderAndDistribute}
+                onClick={() => (isManualSetup ? createManualAlbum(clampPages(currentPages)) : orderAndDistribute())}
                 disabled={!canBuild}
                 title={blockingMessage ?? undefined}
                 className="flex-[2] py-4 bg-black text-white rounded-lg hover:bg-gray-800 transition-all text-lg px-12 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-black"
@@ -3434,6 +3658,7 @@ export default function PhotoOrganizer({
 
       {/* SELECTORES DE ARCHIVOS DE LAS CARGAS MASIVAS DESDE EL EDITOR */}
       <input ref={appendInputRef} type="file" multiple accept={PHOTO_EXT_ACCEPT} onChange={handleAppendFileSelection} className="hidden" />
+      <input ref={drawerInputRef} type="file" multiple accept={PHOTO_EXT_ACCEPT} onChange={handleDrawerFileSelection} className="hidden" />
       <input ref={fillInputRef} type="file" multiple accept={PHOTO_EXT_ACCEPT} onChange={handleFillFileSelection} className="hidden" />
 
       {/* PROGRESO DEL LOTE QUE SE ESTÁ PROCESANDO DESDE EL EDITOR */}
@@ -3678,6 +3903,35 @@ export default function PhotoOrganizer({
         </div>
       )}
 
+      {/* AL TERMINAR: QUEDAN FOTOS EN EL CAJÓN */}
+      {leftoverConfirm && (
+        <div className="fixed inset-0 overflow-y-auto overscroll-contain max-sm:pb-24 z-[200] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div role="alertdialog" aria-labelledby="leftover-title" className="my-auto bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 sm:p-8">
+            <h3 id="leftover-title" className="text-xl font-bold text-gray-900 mb-3">{t('organizer.drawerLeftoverTitle')}</h3>
+            <p className="text-gray-600 text-sm mb-4"><RichText text={t('organizer.drawerLeftoverDesc', { photos: drawerPhotos.length })} /></p>
+            <div className="flex gap-2 mb-6 overflow-hidden">
+              {drawerPhotos.slice(0, 5).map((url, i) => (
+                <PhotoThumb key={`${url}-${i}`} src={url} className="w-14 h-14 rounded-lg object-cover bg-gray-100 shrink-0" />
+              ))}
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <button
+                onClick={() => setLeftoverConfirm(false)}
+                className="flex-1 px-4 py-3 rounded-xl bg-black text-white text-sm font-bold hover:bg-gray-800 transition-colors"
+              >
+                {t('organizer.drawerLeftoverBack')}
+              </button>
+              <button
+                onClick={() => { setLeftoverConfirm(false); handleComplete({ ignoreDrawer: true }); }}
+                className="flex-1 px-4 py-3 rounded-xl border-2 border-gray-200 text-sm font-bold text-gray-600 hover:border-black transition-colors"
+              >
+                {t('organizer.drawerLeftoverContinue')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL INTELIGENTE DE PÁGINAS VACÍAS */}
       {emptyPagesModalData && (
         <div className="fixed inset-0 overflow-y-auto overscroll-contain max-sm:pb-24 z-[200] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
@@ -3773,7 +4027,9 @@ export default function PhotoOrganizer({
                 <p className="text-xs font-bold text-red-500 uppercase tracking-widest mb-1">Página {deletePageConfirm.pageIndex + 1}</p>
                 <p className="text-sm text-red-700">
                   {deletePageConfirm.photoCount > 0
-                    ? <RichText text={t('organizer.deletePageHasPhotos', { count: deletePageConfirm.photoCount })} />
+                    ? <RichText text={isManualAlbum
+                        ? t('organizer.drawerPagePhotosReturn', { count: deletePageConfirm.photoCount })
+                        : t('organizer.deletePageHasPhotos', { count: deletePageConfirm.photoCount })} />
                     : 'Página vacía — sin fotos.'}
                 </p>
               </div>
@@ -3786,7 +4042,7 @@ export default function PhotoOrganizer({
                     <p className="text-sm text-red-700">
                       {t('organizer.companionAlsoDeleted')}{' '}
                       {opt.photoCount > 0
-                        ? <RichText text={t('organizer.companionPhotosLost', { count: opt.photoCount })} />
+                        ? <RichText text={isManualAlbum ? t('organizer.drawerPagePhotosReturn', { count: opt.photoCount }) : t('organizer.companionPhotosLost', { count: opt.photoCount })} />
                         : 'No tiene fotos.'}
                     </p>
                   </div>
@@ -3819,7 +4075,7 @@ export default function PhotoOrganizer({
                           </span>
                           <span className={`block text-sm ${selected ? 'text-red-700' : 'text-gray-600'}`}>
                             {opt.photoCount > 0
-                              ? <RichText text={t('organizer.companionPhotosLost', { count: opt.photoCount })} />
+                              ? <RichText text={isManualAlbum ? t('organizer.drawerPagePhotosReturn', { count: opt.photoCount }) : t('organizer.companionPhotosLost', { count: opt.photoCount })} />
                               : 'No tiene fotos.'}
                           </span>
                         </span>
@@ -3859,17 +4115,24 @@ export default function PhotoOrganizer({
               </div>
               <div>
                 <h3 className="text-xl font-bold text-gray-900">
-                  {deleteSlotConfirm.kind === 'photo' ? 'Eliminar foto' : 'Eliminar texto'}
+                  {deleteSlotConfirm.kind === 'text' ? 'Eliminar texto'
+                    : deleteSlotConfirm.kind === 'drawer' ? t('organizer.drawerRemoveTitle')
+                    : isManualAlbum ? t('organizer.drawerReturnTitle')
+                    : 'Eliminar foto'}
                 </h3>
-                <p className="text-sm text-gray-500">Esta acción no se puede deshacer</p>
+                {!(isManualAlbum && deleteSlotConfirm.kind === 'photo') && (
+                  <p className="text-sm text-gray-500">Esta acción no se puede deshacer</p>
+                )}
               </div>
             </div>
 
             <div className="mb-6">
-              {deleteSlotConfirm.kind === 'photo' ? (
+              {deleteSlotConfirm.kind !== 'text' ? (
                 <>
                   <p className="text-sm text-gray-500 mb-3">
-                    Se quitará de la página {deleteSlotConfirm.pageIndex + 1}. Podrás volver a subirla después.
+                    {deleteSlotConfirm.kind === 'drawer' ? t('organizer.drawerRemoveDesc')
+                      : isManualAlbum ? t('organizer.drawerReturnDesc', { page: deleteSlotConfirm.pageIndex + 1 })
+                      : `Se quitará de la página ${deleteSlotConfirm.pageIndex + 1}. Podrás volver a subirla después.`}
                   </p>
                   {deleteSlotConfirm.url && (
                     <div className="w-full aspect-square bg-gray-100 rounded-xl overflow-hidden flex items-center justify-center">
@@ -3900,13 +4163,14 @@ export default function PhotoOrganizer({
               </button>
               <button
                 onClick={() => {
-                  const { kind, pageIndex, photoIndex } = deleteSlotConfirm;
-                  if (kind === 'photo') executeRemovePhotoFromPage(pageIndex, photoIndex);
-                  else executeRemoveTextBox(pageIndex, photoIndex);
+                  const target = deleteSlotConfirm;
+                  if (target.kind === 'drawer') executeRemoveFromDrawer(target.drawerIndex);
+                  else if (target.kind === 'photo') executeRemovePhotoFromPage(target.pageIndex, target.photoIndex);
+                  else executeRemoveTextBox(target.pageIndex, target.photoIndex);
                 }}
                 className="flex-1 px-4 py-2.5 rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 transition-all"
               >
-                {deleteSlotConfirm.kind === 'photo' ? 'Eliminar foto' : 'Eliminar texto'}
+                {deleteSlotConfirm.kind === 'text' ? 'Eliminar texto' : isManualAlbum ? t('organizer.drawerRemoveAction') : 'Eliminar foto'}
               </button>
             </div>
           </div>
@@ -4208,22 +4472,24 @@ export default function PhotoOrganizer({
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-xl sm:text-2xl font-bold">{album.name} Editor</h2>
-            <p className="text-sm text-gray-500">{safePhotos.length} {t('organizer.pages')} • {safePhotos.flat().length} {t('step.photos')}</p>
+            <p className="text-sm text-gray-500">{safePhotos.length} {t('organizer.pages')} • {isManualAlbum
+              ? t('organizer.drawerCounts', { placed: safePhotos.flat().filter(p => p && p.trim() !== '').length, waiting: drawerPhotos.length })
+              : `${safePhotos.flat().length} ${t('step.photos')}`}</p>
             <p className="text-[10px] text-gray-400 mt-0.5">{t('organizer.longPressHint')}</p>
           </div>
           <div className="flex items-center gap-2">
-            {!pagesLocked && (
+            {(isManualAlbum || !pagesLocked) && (
               <button
-                onClick={openAppendPhotos}
+                onClick={isManualAlbum ? openAddToDrawer : openAppendPhotos}
                 disabled={!!editorBatchProgress}
                 className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-full border-2 border-black bg-black text-white hover:bg-gray-800 transition-all text-xs font-bold disabled:opacity-50"
-                title="Añadir más fotos: van a páginas nuevas al final, sin tocar las que ya tienes"
+                title={isManualAlbum ? t('organizer.drawerAddTitle') : 'Añadir más fotos: van a páginas nuevas al final, sin tocar las que ya tienes'}
               >
                 <Upload className="w-4 h-4" />
                 <span className="hidden sm:inline">Añadir fotos</span>
               </button>
             )}
-            {!pagesLocked && safePhotos.flat().some(p => p && p.trim() !== '') && (
+            {!pagesLocked && !isManualAlbum && safePhotos.flat().some(p => p && p.trim() !== '') && (
               <button
                 onClick={openRedistributeModal}
                 className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-full border-2 border-gray-200 hover:border-black text-gray-500 hover:text-black transition-all text-xs font-bold"
@@ -4421,6 +4687,20 @@ export default function PhotoOrganizer({
                   })()}
                 </AlbumPageFrame>
 
+                {/* Lienzo en blanco: una página vacía invita a diseñarla */}
+                {isManualAlbum && !isReorderMode && !pageHasContent(pageIndex) && (
+                  <button
+                    type="button"
+                    onPointerDown={e => handlePageLongPress(pageIndex, e)}
+                    onClick={() => setAdvancedSettingsModal(pageIndex)}
+                    className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 p-2 text-gray-400 hover:text-black transition-colors"
+                    aria-label={t('organizer.drawerDesignPage', { page: pageIndex + 1 })}
+                  >
+                    <Plus className="w-6 h-6" />
+                    <span className="text-[11px] sm:text-xs font-bold text-center">{t('organizer.drawerDesignHint')}</span>
+                  </button>
+                )}
+
                 {/* Overlay de acciones al seleccionar página destino */}
                 {isTarget && isMulti && reorderMultiTargeting && (
                   <div className="absolute inset-0 bg-black/65 flex flex-col items-center justify-center gap-2.5 z-10 p-3">
@@ -4487,7 +4767,7 @@ export default function PhotoOrganizer({
 
       <div className="mt-12 flex justify-center">
         <button
-          onClick={handleComplete}
+          onClick={() => handleComplete()}
           disabled={isSaving}
           className="px-8 py-3 bg-black text-white rounded-full hover:bg-gray-800 transition-all shadow-lg font-medium text-base disabled:opacity-50 disabled:cursor-not-allowed"
         >

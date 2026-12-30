@@ -152,6 +152,8 @@ const ReviewDesign: React.FC<ReviewDesignProps> = ({ order, kind, brokenUrls, on
   const [pageLayouts, setPageLayouts] = useState<Record<number, any>>(design.pageLayouts);
   const [pageLayoutVariants, setPageLayoutVariants] = useState<Record<number, number>>(design.pageLayoutVariants);
 
+  const [photoDrawer, setPhotoDrawer] = useState<string[] | null>(design.photoDrawer);
+
   const finish = () => { onFinish(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 
   if (!customization) {
@@ -205,6 +207,8 @@ const ReviewDesign: React.FC<ReviewDesignProps> = ({ order, kind, brokenUrls, on
           customization={customization}
           photos={photos}
           onPhotosChange={setPhotos}
+          photoDrawer={photoDrawer}
+          onPhotoDrawerChange={setPhotoDrawer}
           photoCrops={photoCrops}
           onPhotoCropsChange={setPhotoCrops}
           textBoxSlots={textBoxSlots}

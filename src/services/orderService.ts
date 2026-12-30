@@ -125,6 +125,15 @@ export function countPersistedPhotos(data: any): number {
 }
 
 /**
+ * Fotos que el cliente conserva en el diseño: las colocadas y las que esperan en
+ * el cajón del lienzo en blanco. Es lo que mira la guarda anti-pérdida: devolver
+ * una foto de la página al cajón no es perderla.
+ */
+export function countKeptPhotos(data: any): number {
+  return countPersistedPhotos(data) + (Array.isArray(data?.photoDrawer) ? data.photoDrawer.filter(Boolean).length : 0);
+}
+
+/**
  * Última línea de defensa antes de escribir en Firestore. Una `blob:` persistida
  * es basura irrecuperable (muere con la pestaña), así que preferimos fallar ruidosamente.
  */
@@ -516,6 +525,21 @@ export async function buildLoosePhotos(photos: any[], ctx: UploadContext): Promi
   return finalPhotos;
 }
 
+/**
+ * Sube las fotos del cajón (lienzo en blanco): todavía no están en ninguna
+ * página, pero tienen que seguir ahí al abrir el borrador en otro dispositivo.
+ * Para los avisos cuentan como una página más después de la última.
+ */
+export async function buildPhotoDrawer(drawer: string[], pageCount: number, ctx: UploadContext): Promise<string[]> {
+  const urls: (string | null)[] = new Array(drawer.length).fill(null);
+  ctx.inFlight ??= new Map();
+  ctx.fractions ??= new Map();
+  await runWithConcurrency(drawer.map((source, j) => ({ source, j })), uploadConcurrency(), async ({ source, j }) => {
+    urls[j] = await resolvePhotoUrl(source, ctx, () => photoPath(ctx, pageCount, j), pageCount, j);
+  });
+  return urls.filter((url): url is string => !!url);
+}
+
 /** Cuenta cuántas imágenes locales hay que resolver, para la barra de progreso. */
 function countPendingUploads(designData: any): number {
   let total = 0;
@@ -525,6 +549,7 @@ function countPendingUploads(designData: any): number {
     if (Array.isArray(item)) item.forEach((url: any) => { if (isLocalUrl(url)) total++; });
     else if (isLocalUrl(item)) total++;
   });
+  (designData?.photoDrawer || []).forEach((url: any) => { if (isLocalUrl(url)) total++; });
 
   return total;
 }
@@ -533,6 +558,8 @@ interface ProcessedAssets {
   coverData: any;
   finalPages: any[];
   finalPhotos: string[];
+  /** Cajón del lienzo en blanco; `null` si el álbum no se armó en ese modo. */
+  finalDrawer: string[] | null;
   newUrls: Record<string, string>;
   failures: UploadFailure[];
 }
@@ -607,9 +634,13 @@ async function processDesignAssets(
 
   let finalPages: any[] = [];
   let finalPhotos: string[] = [];
+  let finalDrawer: string[] | null = null;
 
   if (productString.includes('album') || productString.includes('photobook')) {
     finalPages = await buildAlbumPages(designData, ctx);
+    if (Array.isArray(designData.photoDrawer)) {
+      finalDrawer = await buildPhotoDrawer(designData.photoDrawer, finalPages.length, ctx);
+    }
   } else if (
     productString.includes('calendar') ||
     productString.includes('calendario')
@@ -617,7 +648,7 @@ async function processDesignAssets(
     finalPhotos = await buildLoosePhotos(designData.photos || [], ctx);
   }
 
-  return { coverData, finalPages, finalPhotos, newUrls: ctx.newUrls, failures: ctx.failures };
+  return { coverData, finalPages, finalPhotos, finalDrawer, newUrls: ctx.newUrls, failures: ctx.failures };
 }
 
 /**
@@ -779,6 +810,8 @@ export async function createDraftOrder(
     pageLayoutVariants: designData.pageLayoutVariants || {},
     pages: assets.finalPages,
     photos: safePhotosToSave,
+    // Solo en álbumes de lienzo en blanco (o para quitar un cajón que ya no aplica).
+    ...(assets.finalDrawer || existing?.photoDrawer ? { photoDrawer: assets.finalDrawer } : {}),
     schemaVersion: SCHEMA_VERSION,
     photoCount: 0, // se rellena justo debajo
     updatedAt: now,
@@ -787,8 +820,8 @@ export async function createDraftOrder(
 
   // ── Guarda anti-pérdida ────────────────────────────────────────────────────
   if (existing) {
-    const before = countPersistedPhotos(existing);
-    const after = designFields.photoCount;
+    const before = countKeptPhotos(existing);
+    const after = countKeptPhotos(designFields);
     if (before > 0) {
       // Vaciar por completo un pedido con fotos nunca es intencional.
       if (after === 0) throw new PhotoLossError(before, 0);
@@ -1090,13 +1123,14 @@ export async function updateOrderDesign(
     pageLayoutVariants: designData.pageLayoutVariants || {},
     pages: assets.finalPages,
     photos: buildFlatPhotoList(assets, designData),
+    ...(assets.finalDrawer || existingData.photoDrawer ? { photoDrawer: assets.finalDrawer } : {}),
     schemaVersion: SCHEMA_VERSION,
     updatedAt: new Date().toISOString(),
   };
   updatePayload.photoCount = countPersistedPhotos(updatePayload);
 
-  const before = countPersistedPhotos(existingData);
-  const after = updatePayload.photoCount;
+  const before = countKeptPhotos(existingData);
+  const after = countKeptPhotos(updatePayload);
   if (before > 0) {
     if (after === 0) throw new PhotoLossError(before, 0);
     if (!allowShrink && before >= 10 && after < before * 0.5) {
