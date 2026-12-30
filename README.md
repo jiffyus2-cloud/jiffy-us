@@ -10,7 +10,7 @@ Este Design System nace con el objetivo de cerrar la brecha entre el diseño en 
 
 El sistema está construido sobre tecnologías modernas que priorizan el rendimiento y la experiencia de desarrollo:
 
-* **Framework:** [Next.js 14+](https://nextjs.org/) (App Router) para una arquitectura de componentes robusta.
+* **Framework:** [React 18](https://react.dev/) con [Vite 6](https://vite.dev/), TypeScript y React Router 7.
 * **Estilos:** [Tailwind CSS v4](https://tailwindcss.com/) para un desarrollo *utility-first* optimizado.
 * **Diseño:** [Figma](https://www.figma.com/) como única fuente de verdad para los assets y prototipos.
 * **Componentes Base:** [Radix UI](https://www.radix-ui.com/) para garantizar accesibilidad (WAI-ARIA) desde el núcleo.
