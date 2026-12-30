@@ -4,7 +4,20 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
+// Ayudas que comparten la página y los trozos bajo demanda (HEIC, festivos, jspdf).
+// Si viven en el archivo principal, cada trozo lo importa y cambia de nombre en
+// cada despliegue aunque su código sea el mismo; aparte, conserva el nombre y una
+// pestaña abierta antes del despliegue lo sigue encontrando.
+const SHARED_HELPERS = /commonjsHelpers|commonjs-dynamic-modules|vite\/preload-helper|@babel\/runtime/
+
 export default defineConfig({
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: (id) => (SHARED_HELPERS.test(id) ? 'helpers' : undefined),
+      },
+    },
+  },
   plugins: [
     // The React and Tailwind plugins are both required for Make, even if
     // Tailwind is not being actively used – do not remove them
@@ -45,7 +58,17 @@ export default defineConfig({
       workbox: {
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // Aparta el código de la versión anterior antes de que se borre su precache.
+        importScripts: ['/sw-trozos-anteriores.js'],
+        globIgnores: ['**/node_modules/**/*', 'sw-trozos-anteriores.js'],
         runtimeCaching: [
+          {
+            // Solo llegan aquí los trozos que no son de la versión actual: los
+            // actuales los responde antes el precache. Se copia tal cual a sw.js,
+            // así que no puede usar nada de este archivo.
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && /^\/assets\/.*\.js$/.test(url.pathname),
+            handler: ({ request }) => (self as any).jiffyPreviousChunk(request),
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
