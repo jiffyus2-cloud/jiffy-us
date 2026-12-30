@@ -51,3 +51,7 @@ cursor/
 
 # Copias temporales que deja scripts/rules-diff.mjs
 *.rules.live
+
+# Documentación interna: solo local, no se publica
+/CLAUDE.md
+/docs/modulos/
