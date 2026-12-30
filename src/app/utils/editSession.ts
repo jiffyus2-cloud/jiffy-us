@@ -25,6 +25,8 @@ export interface SessionDesign {
   pageLayouts: Record<number, any>;
   pageLayoutVariants: Record<number, number>;
   customization: any;
+  /** Fotos sin colocar del lienzo en blanco (ver photoDrawer); `null` en los demás diseños. */
+  photoDrawer?: string[] | null;
 }
 
 export interface EditSession {
@@ -63,20 +65,20 @@ export const coverImageOf = (design: SessionDesign): string | null => {
   return typeof url === 'string' && url ? url : null;
 };
 
-/** Fotos interiores locales del diseño, sin repetir. */
+/** Fotos interiores locales del diseño (también las del cajón), sin repetir. */
 export function localPhotosOf(design: SessionDesign): string[] {
-  return Array.from(new Set((design.photos as any[]).flat().filter(isLocal)));
+  return Array.from(new Set([...(design.photos as any[]).flat(), ...(design.photoDrawer ?? [])].filter(isLocal)));
 }
 
 /** Cambia las URLs del diseño según el mapa; lo que no está en él queda igual. */
 export function relinkDesign(design: SessionDesign, replace: Map<string, string>): SessionDesign {
   const swap = (url: string) => replace.get(url) ?? url;
   const photos = (design.photos as any[]).map(p => (Array.isArray(p) ? p.map(swap) : swap(p))) as SessionDesign['photos'];
+  const relinked: SessionDesign = { ...design, photos, ...(design.photoDrawer ? { photoDrawer: design.photoDrawer.map(swap) } : {}) };
   const cover = coverImageOf(design);
-  if (!cover || !replace.has(cover)) return { ...design, photos };
+  if (!cover || !replace.has(cover)) return relinked;
   return {
-    ...design,
-    photos,
+    ...relinked,
     customization: {
       ...design.customization,
       coverContent: { ...design.customization.coverContent, coverImage: swap(cover) },

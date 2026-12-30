@@ -59,6 +59,20 @@ describe('recuperar una edición tras la recarga', () => {
     expect(signatureForUrl('blob:nueva-2')).toBe('b.jpg|2|2');
   });
 
+  it('las fotos del cajón (lienzo en blanco) también se recuperan', async () => {
+    registerPhotoSignature('blob:c1', 'c1.jpg|1|1');
+    const { savedAt: _s, signatures: _g, ...input } = session({
+      design: design([[], []], { photoDrawer: ['blob:c1', 'https://x/c2.jpg', 'blob:c3'] }),
+      uploadedUrlMap: { 'blob:c3': 'https://x/c3.jpg' },
+    });
+    await saveEditSession(input);
+    __resetUploadLedgerMemory();
+    pending = [{ signature: 'c1.jpg|1|1', blob: new Blob(['c']) }];
+    const revived = await reviveEditSession((await loadEditSession('u1'))!);
+    expect(revived.design.photoDrawer).toEqual(['blob:nueva-1', 'https://x/c2.jpg', 'https://x/c3.jpg']);
+    expect(revived.design.photos).toEqual([[], []]);
+  });
+
   it('sin copia local usa la foto ya subida; si no hay ninguna, deja la URL para que el editor avise', async () => {
     const revived = await reviveEditSession(session({
       signatures: { 'blob:a': 'a', 'blob:b': 'b' }, uploadedUrlMap: { 'blob:a': 'https://x/a.jpg' },

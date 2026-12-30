@@ -280,6 +280,7 @@ export default function Creator() {
         customization: activeCustomization,
         coverData,
         photoCrops: activePhotoCrops,
+        photoDrawer: product === 'album' ? d.photoDrawer : null,
         uploadedUrlMap: d.uploadedUrlMap,
       },
     };
@@ -632,6 +633,8 @@ export default function Creator() {
   
   const [photos, setPhotos] = useState<string[][]>([]);
   const [fileSignatures, setFileSignatures] = useState<string[][]>([]);
+  /** Lienzo en blanco: fotos cargadas y aún sin colocar. `null` = álbum de reparto automático. */
+  const [photoDrawer, setPhotoDrawer] = useState<string[] | null>(null);
   const [photoCrops, setPhotoCrops] = useState<Record<string, { x: number, y: number, zoom: number }>>({});
   const [calendarPhotos, setCalendarPhotos] = useState<string[]>([]);
   const [calendarPhotoCrops, setCalendarPhotoCrops] = useState<Record<number, { x: number, y: number, zoom: number }>>({});
@@ -646,7 +649,7 @@ export default function Creator() {
     designRef.current = {
       selectedProduct, selectedAlbum, selectedCalendar,
       customization, calendarCustomization,
-      photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants,
+      photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, photoDrawer,
       calendarPhotos, calendarPhotoCrops,
       uploadedUrlMap,
       currentStep, editingPaidOrderId, uid: user?.uid ?? null,
@@ -711,6 +714,7 @@ export default function Creator() {
         pageLayouts: d.pageLayouts,
         pageLayoutVariants: d.pageLayoutVariants,
         customization: custom,
+        photoDrawer: isCalendar ? null : d.photoDrawer,
       },
       uploadedUrlMap: d.uploadedUrlMap,
       dirty: hasUnsavedWork(),
@@ -750,12 +754,12 @@ export default function Creator() {
       savedVersionRef.current = designVersionRef.current;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, customization, calendarPhotos, calendarPhotoCrops, calendarCustomization]);
+  }, [photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, photoDrawer, customization, calendarPhotos, calendarPhotoCrops, calendarCustomization]);
 
   useEffect(() => {
     if (selectedProduct) scheduleEditSession();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, customization, calendarPhotos, calendarPhotoCrops, calendarCustomization, currentStep, activeDraftId, uploadedUrlMap]);
+  }, [photos, photoCrops, textBoxSlots, pageLayouts, pageLayoutVariants, photoDrawer, customization, calendarPhotos, calendarPhotoCrops, calendarCustomization, currentStep, activeDraftId, uploadedUrlMap]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -932,6 +936,7 @@ export default function Creator() {
       setTextBoxSlots(designData.textBoxSlots || {});
       setPageLayouts(designData.pageLayouts || {});
       setPageLayoutVariants(designData.pageLayoutVariants || {});
+      setPhotoDrawer(designData.photoDrawer ?? null);
     } else if (productType === 'calendar') {
       setSelectedCalendar(product);
       setCalendarCustomization(designData.customization);
@@ -1437,7 +1442,7 @@ export default function Creator() {
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     };
-  }, [photos, pageLayouts, pageLayoutVariants, textBoxSlots, photoCrops, calendarPhotos, calendarPhotoCrops, currentStep, user, editingPaidOrderId]);
+  }, [photos, pageLayouts, pageLayoutVariants, textBoxSlots, photoCrops, photoDrawer, calendarPhotos, calendarPhotoCrops, currentStep, user, editingPaidOrderId]);
 
   useEffect(() => {
     // `visibilitychange` es más fiable que `beforeunload` en iOS/PWA.
@@ -1501,6 +1506,7 @@ export default function Creator() {
     } else if (currentStep === 'checkout') {
       setCurrentStep('organize');
       setPhotos([]);
+      setPhotoDrawer(null);
       setCalendarPhotos([]);
       setPhotoCrops({});
     }
@@ -1596,6 +1602,8 @@ export default function Creator() {
           customization={customization}
           photos={photos}
           onPhotosChange={setPhotos}
+          photoDrawer={photoDrawer}
+          onPhotoDrawerChange={setPhotoDrawer}
           photoCrops={photoCrops}
           onPhotoCropsChange={setPhotoCrops}
           textBoxSlots={textBoxSlots}

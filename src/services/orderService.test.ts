@@ -24,6 +24,7 @@ import {
   createCustomAlbumOrder,
   buildLoosePhotos,
   buildAlbumPages,
+  PhotoLossError,
   runWithConcurrency,
   resolveProductString,
   updateOrderDesign,
@@ -554,6 +555,70 @@ describe('buildAlbumPages (subida en paralelo)', () => {
     await buildAlbumPages({ photos: [['blob:http://x/a'], ['blob:http://x/b'], ['blob:http://x/c']] }, ctx);
     expect(Math.max(...seen)).toBeLessThanOrEqual(3);
     expect(seen.length).toBeGreaterThan(0);
+  });
+});
+
+describe('cajón del lienzo en blanco en el pedido', () => {
+  const stored = (n: number) => `https://storage/orders%2Fu1%2Fo1%2Fphotos%2F${n}`;
+  const design = (photos: string[][], photoDrawer: string[] | null) =>
+    ({ photos, photoDrawer, customization: { size: 'Cuadrado 20x20 cm' }, coverData: {} });
+  let existing: any;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const storage = await import('firebase/storage');
+    vi.mocked(storage.ref).mockImplementation((_s: any, path?: string) => ({ fullPath: path }) as any);
+    vi.mocked(storage.uploadBytesResumable).mockImplementation(((r: any) => ({
+      snapshot: { ref: r }, cancel: vi.fn(),
+      on: (_e: string, _n: any, _err: any, done: any) => { setTimeout(done, 1); },
+    })) as any);
+    vi.mocked(storage.getDownloadURL).mockImplementation(async (r: any) => `https://storage/${r.fullPath}?token=t`);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ blob: async () => new Blob(['x']) })));
+    const firestore = await import('firebase/firestore');
+    existing = null;
+    vi.mocked(firestore.doc).mockReturnValue({ id: 'o1' } as any);
+    vi.mocked(firestore.getDoc).mockImplementation(async () => ({ exists: () => !!existing, data: () => existing }) as any);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const save = async (d: any) => {
+    const firestore = await import('firebase/firestore');
+    await createDraftOrder('u1', d, { type: 'album' }, undefined, 'o1', 'album', 'saved_draft');
+    const call = existing ? vi.mocked(firestore.updateDoc).mock.calls.at(-1) : vi.mocked(firestore.setDoc).mock.calls.at(-1);
+    return (call as any)[1];
+  };
+
+  it('sube las fotos del cajón, en orden, y se reabren igual; no cuentan como colocadas', async () => {
+    const blank = Array.from({ length: 40 }, () => [] as string[]);
+    blank[3] = ['', 'blob:http://x/puesta'];
+    const payload = await save(design(blank, ['blob:http://x/a', stored(9), 'blob:http://x/c']));
+    expect(payload.photoDrawer).toHaveLength(3);
+    expect(payload.photoDrawer[0]).toMatch(/\/photos\/40_0_/);
+    expect(payload.photoDrawer[1]).toBe(stored(9));
+    expect(payload.photoDrawer[2]).toMatch(/\/photos\/40_2_/);
+    expect(payload.photoCount).toBe(1);
+    expect(payload.photos).toHaveLength(1);
+
+    const { buildDesignDataFromOrder } = await import('../app/utils/orderDesign');
+    const reopened = buildDesignDataFromOrder(payload, 'album');
+    expect(reopened.photoDrawer).toEqual(payload.photoDrawer);
+    expect(reopened.photos).toHaveLength(40);
+    expect(reopened.photos[3][1]).toMatch(/^https:/);
+  });
+
+  it('un álbum automático no lleva cajón', async () => {
+    const payload = await save(design([[stored(1)]], null));
+    expect('photoDrawer' in payload).toBe(false);
+    const { buildDesignDataFromOrder } = await import('../app/utils/orderDesign');
+    expect(buildDesignDataFromOrder(payload, 'album').photoDrawer).toBeNull();
+  });
+
+  it('devolver todas las fotos al cajón se puede guardar; perderlas de verdad, no', async () => {
+    const urls = Array.from({ length: 12 }, (_, i) => stored(i));
+    existing = { status: 'saved_draft', pages: [{ images: urls }], photoDrawer: [] };
+    expect((await save(design([[], []], urls))).photoDrawer).toEqual(urls);
+    existing = { status: 'saved_draft', pages: [{ images: [] }], photoDrawer: urls };
+    await expect(save(design([[], []], []))).rejects.toBeInstanceOf(PhotoLossError);
   });
 });
 

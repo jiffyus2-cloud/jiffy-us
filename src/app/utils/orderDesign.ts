@@ -45,6 +45,7 @@ export const buildDesignDataFromOrder = (order: any, detectedType: ProductType) 
     textBoxSlots: order.textBoxSlots || {},
     pageLayouts: order.pageLayouts || {},
     pageLayoutVariants: order.pageLayoutVariants || {},
+    photoDrawer: detectedType === 'album' && Array.isArray(order.photoDrawer) ? (order.photoDrawer as string[]) : null,
     customization: order.customization,
     coverData: order.coverData,
   };
